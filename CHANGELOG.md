@@ -9,6 +9,9 @@ All notable changes to Thor Raider IV-VI. Versions follow [Semantic Versioning](
 - Separate Android app (`dev.thorraider.tr456`) that installs next to Thor Raider I-III, with Steam sign-in, download of build 19923088, the optional achievements tab and achievement sync, playing status on Steam (playtime), and Steam Cloud save download and upload.
 - Runs on the AYN Thor: IV, V and VI reach gameplay at 60 fps.
 
+### Fixed
+- TR6 no longer crashes when you open the pause menu (and in one other `switch`): two jump tables where the compiler loads the image base into a different register for the table read than for the final `add` were not recognised. Translator version is now `xlate-5`, so the first start after updating translates the games again.
+
 ### Translator and runtime
 - `rcl`/`rcr`, register-bounded jump tables, condition variables, `RtlUnwind` stub, and the GL calls the IV-VI renderer needs.
 - Heap blocks get 64 zeroed bytes of tail slack, like Windows' heap. TR6 reads 8 bytes past the end of a `.TMT` file buffer when it starts a level; Android's allocator places large blocks against a guard page, so this crashed on the Thor.

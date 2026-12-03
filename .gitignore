@@ -6,3 +6,4 @@ app/.cxx/
 *.apk
 promo/
 thor-cache/
+thor-data/

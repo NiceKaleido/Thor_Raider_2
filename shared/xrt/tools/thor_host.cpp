@@ -5,6 +5,9 @@
 #include "platform_sdl.h"
 
 #include <climits>
+#include <cstring>
+#include <vector>
+#include <mach/mach.h>
 #include <cstdio>
 #include <filesystem>
 #include <chrono>
@@ -208,6 +211,40 @@ int main(int argc, char** argv) {
                 for (const auto& it : thor::readInventory())
                     fprintf(stderr, "test: inv ring=%d obj=%d qty=%d %s %s\n", it.ring, it.object, it.qty, it.name.c_str(), it.model.c_str());
             }
+        }).detach();
+    }
+    // XRT_SCANPTR="module:seconds:value:maxoff" follows every qword in the
+    // module image that points into readable memory and reports the module
+    // RVAs and offsets where an int16 equals value. Memory research helper.
+    if (const char* scan = getenv("XRT_SCANPTR")) {
+        std::string spec = scan;
+        std::thread([spec] {
+            size_t c1 = spec.find(':'), c2 = spec.find(':', c1 + 1), c3 = spec.find(':', c2 + 1);
+            std::string mod = spec.substr(0, c1);
+            int at = std::stoi(spec.substr(c1 + 1, c2 - c1 - 1));
+            int16_t want = int16_t(std::stoi(spec.substr(c2 + 1, c3 - c2 - 1)));
+            size_t maxOff = std::stoul(spec.substr(c3 + 1), nullptr, 0);
+            std::this_thread::sleep_for(std::chrono::seconds(at));
+            Module* m = Runtime::get().moduleByName(mod);
+            if (!m || !m->image) return;
+            std::vector<uint8_t> buf(maxOff + 2);
+            int hits = 0;
+            for (size_t rva = 0; rva + 8 <= m->image->size(); rva += 8) {
+                uint64_t p = *reinterpret_cast<uint64_t*>(m->base + rva);
+                if (p < 0x100000000ull || p > 0x7fffffffffffull || (p & 1)) continue;
+                vm_size_t got = 0;
+                if (vm_read_overwrite(mach_task_self(), vm_address_t(p), vm_size_t(buf.size()), vm_address_t(buf.data()), &got) != KERN_SUCCESS)
+                    continue;
+                for (size_t off = 0; off + 2 <= got; off += 2) {
+                    int16_t v;
+                    std::memcpy(&v, buf.data() + off, 2);
+                    if (v == want && hits < 400) {
+                        fprintf(stderr, "scanptr: %s+%#zx -> +%#zx\n", mod.c_str(), rva, off);
+                        ++hits;
+                    }
+                }
+            }
+            fprintf(stderr, "scanptr: done, %d hits\n", hits);
         }).detach();
     }
     if (const char* dump = getenv("XRT_DUMP")) {

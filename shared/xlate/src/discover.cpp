@@ -286,6 +286,30 @@ private:
         return -1;
     }
 
+    // Whether reg was last written, within a few dozen preceding instructions, by `lea reg, [rip+d]` resolving to the
+    // image base. MSVC sometimes materialises the base twice around a switch: once for the table read and again for
+    // the final `add`, so the two use different registers.
+    template <typename Prev> bool holdsImageBase(ZydisRegister reg, uint64_t from, Prev prev) {
+        uint64_t cur = from;
+        for (int steps = 0; steps < 40; ++steps) {
+            auto p = prev(cur);
+            if (!p) return false;
+            cur = p->first;
+            const Insn& i = p->second;
+            for (unsigned k = 0; k < i.in.operand_count; ++k) {
+                const auto& o = i.ops[k];
+                if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || wide(o.reg.value) != reg) continue;
+                if (!(o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
+                uint64_t t = 0;
+                return k == 0 && i.in.mnemonic == ZYDIS_MNEMONIC_LEA && isMem(i.ops[1]) &&
+                       i.ops[1].mem.base == ZYDIS_REGISTER_RIP &&
+                       ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&i.in, &i.ops[1], cur, &t)) && t == img_.imageBase();
+            }
+            if (i.in.meta.category == ZYDIS_CATEGORY_CALL || i.in.meta.category == ZYDIS_CATEGORY_RET) return false;
+        }
+        return false;
+    }
+
     bool resolveJumpTable(ZydisRegister target, uint64_t jmpAddr, const std::map<uint64_t, Insn>& decoded, JumpTable& jt) {
         auto prev = [&](uint64_t a) -> const std::pair<const uint64_t, Insn>* {
             auto it = decoded.lower_bound(a);
@@ -314,7 +338,10 @@ private:
                 }
             } else if (stage == 1) {
                 if ((m == ZYDIS_MNEMONIC_MOV || m == ZYDIS_MNEMONIC_MOVSXD) && isReg(o0) && isMem(o1) &&
-                    wide(o0.reg.value) == target && wide(o1.mem.base) == base && o1.mem.scale == 4) {
+                    wide(o0.reg.value) == target && o1.mem.scale == 4 &&
+                    (wide(o1.mem.base) == base ||
+                     (holdsImageBase(base, jmpAddr, prev) && holdsImageBase(wide(o1.mem.base), cur, prev)))) {
+                    base = wide(o1.mem.base);
                     tableRva = o1.mem.disp.value;
                     index = wide(o1.mem.index);
                     bound = index;

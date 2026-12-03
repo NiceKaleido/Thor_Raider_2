@@ -40,7 +40,7 @@ using namespace xlate;
 
 namespace {
 
-constexpr const char* kTranslatorVersion = "xlate-4";
+constexpr const char* kTranslatorVersion = "xlate-5";
 uint32_t gNextTlsIndex = 0;
 
 uint64_t fnv(const std::vector<uint8_t>& data) {
