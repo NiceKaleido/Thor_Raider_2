@@ -60,7 +60,23 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         })
         AppState.openCompanion(this)
+        reportRefreshRate()
+        getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.registerDisplayListener(displayListener, android.os.Handler(mainLooper))
+    }
 
+    // The native frame pacer picks a vsync swap interval from this, so it has
+    // to follow mode switches (setFrameRate can move the panel to 60 or 120 Hz).
+    private val displayListener = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == display?.displayId) reportRefreshRate()
+        }
+    }
+
+    private fun reportRefreshRate() {
+        display?.refreshRate?.let { NativeBridge.setDisplayRefresh(it) }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -83,6 +99,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        getSystemService(android.hardware.display.DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
         AppState.closeCompanion(this)
         if (current === this) current = null
         super.onDestroy()

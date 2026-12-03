@@ -1,5 +1,6 @@
 #include "xrt/runtime.h"
 #include "xrt/win32.h"
+#include "xrt/perf.h"
 #include "xrt/clock.h"
 
 #include <chrono>
@@ -994,6 +995,7 @@ uint32_t writeConsoleW(uint64_t, const char16_t* s, uint32_t n, uint32_t* writte
 uint32_t readConsoleW(uint64_t, void*, uint32_t, uint32_t*, void*) { return 0; }
 
 uint64_t createFileW(const char16_t* name, uint32_t access, uint32_t, void*, uint32_t disposition, uint32_t, uint64_t) {
+    perf::Scope perfScope(perf::File);
     std::string win = toUtf8(name);
     std::string path = paths().toHost(win);
     if (path.empty()) {
@@ -1028,6 +1030,7 @@ uint64_t createFileW(const char16_t* name, uint32_t access, uint32_t, void*, uin
 }
 
 uint32_t readFile(uint64_t h, void* buf, uint32_t n, uint32_t* got, void* overlapped) {
+    perf::Scope perfScope(perf::File);
     auto f = std::dynamic_pointer_cast<File>(handles().get(h));
     if (!f || overlapped) {
         setLastError(6);
@@ -1127,6 +1130,7 @@ void fillFindData(const fs::directory_entry& e, uint8_t* out) {
 }
 
 uint64_t findFirstFileExW(const char16_t* pattern, uint32_t, uint8_t* data, uint32_t, void*, uint32_t) {
+    perf::Scope perfScope(perf::File);
     std::string win = toUtf8(pattern);
     for (char& c : win)
         if (c == '/') c = '\\';

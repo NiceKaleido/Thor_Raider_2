@@ -1,6 +1,7 @@
 #include "platform_android.h"
 
 #include "xrt/clock.h"
+#include "xrt/perf.h"
 
 #include <EGL/eglext.h>
 #include <GLES3/gl32.h>
@@ -8,6 +9,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cmath>
 #include <thread>
 #include <chrono>
 #include <cstring>
@@ -44,7 +46,7 @@ void AndroidPlatform::recreateSurfaceIfNeeded() {
     surface_ = eglCreateWindowSurface(display_, config_, window_, srgb);
     if (surface_ == EGL_NO_SURFACE) surface_ = eglCreateWindowSurface(display_, config_, window_, nullptr);
     eglMakeCurrent(display_, surface_, surface_, context_);
-    eglSwapInterval(display_, fps_ > 0 ? 1 : 0);
+    eglSwapInterval(display_, swapInterval_);
     LOGI("EGL surface recreated for new window");
 }
 
@@ -86,7 +88,7 @@ bool AndroidPlatform::createGLContext() {
         return false;
     }
     eglMakeCurrent(display_, surface_, surface_, context_);
-    eglSwapInterval(display_, fps_ > 0 ? 1 : 0);
+    eglSwapInterval(display_, swapInterval_);
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     bptc_ = ext && strstr(ext, "GL_EXT_texture_compression_bptc");
     glInfo_ = std::string(reinterpret_cast<const char*>(glGetString(GL_RENDERER))) + " / " +
@@ -106,12 +108,32 @@ void AndroidPlatform::swapBuffers() {
     recreateSurfaceIfNeeded();
     if (surface_ == EGL_NO_SURFACE) return;
     int fps = fps_.load();
-    if (fps != appliedFps_) {
-        eglSwapInterval(display_, fps > 0 ? 1 : 0);
+    int milliHz = displayMilliHz_.load();
+    if (fps != appliedFps_ || milliHz != appliedMilliHz_) {
+        // Let vsync pace the game when the limit divides the refresh rate
+        // (60 fps on 60 Hz: interval 1, on 120 Hz: interval 2). A software
+        // timer on top of vsync drifts against it and drops a frame every
+        // second or two, which reads as a small regular stutter.
+        double ratio = fps > 0 ? milliHz / (1000.0 * fps) : 0;
+        int whole = int(ratio + 0.5);
+        if (fps <= 0) {
+            swapInterval_ = 0;
+            softwarePacing_ = false;
+        } else if (whole >= 1 && std::abs(ratio - whole) < 0.05) {
+            swapInterval_ = whole;
+            softwarePacing_ = false;
+        } else {
+            swapInterval_ = 1;
+            softwarePacing_ = true;
+        }
+        eglSwapInterval(display_, swapInterval_);
+        LOGI("frame pacing: limit %d fps on %.2f Hz display -> swap interval %d%s", fps, milliHz / 1000.0, swapInterval_,
+             softwarePacing_ ? " + timer" : "");
         appliedFps_ = fps;
+        appliedMilliHz_ = milliHz;
         nextFrameNs_ = 0;
     }
-    if (fps > 0) {
+    if (softwarePacing_) {
         timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t now = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
@@ -126,23 +148,38 @@ void AndroidPlatform::swapBuffers() {
     eglSwapBuffers(display_, surface_);
     {
         // Frame pacing stats, logged every 2 s: average fps, worst frame and
-        // how many frames took longer than 50 ms (the hitches players notice).
+        // how many frames took longer than 30 ms (the hitches players notice).
         static int64_t windowStart = 0, last = 0, worst = 0;
         static int frames = 0, hitches = 0;
+        static int hist[6];
         timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t now = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+        int64_t ns[xrt::perf::kCostCount], calls[xrt::perf::kCostCount];
+        xrt::perf::take(ns, calls);
         if (last) {
             int64_t dt = now - last;
             worst = std::max(worst, dt);
-            if (dt > 50000000) hitches++;
+            int ms = int(dt / 1000000);
+            hist[ms < 15 ? 0 : ms < 18 ? 1 : ms < 25 ? 2 : ms < 31 ? 3 : ms < 40 ? 4 : 5]++;
+            if (dt > 30000000) {
+                hitches++;
+                LOGI("hitch: %.1f ms frame; file %.1f ms (%lld calls), shader translate %.1f ms, shader compile/link "
+                     "%.1f ms (%lld), textures %.1f ms (%lld)",
+                     dt / 1e6, ns[xrt::perf::File] / 1e6, (long long)calls[xrt::perf::File],
+                     ns[xrt::perf::ShaderTranslate] / 1e6, ns[xrt::perf::ShaderCompile] / 1e6,
+                     (long long)calls[xrt::perf::ShaderCompile], ns[xrt::perf::Texture] / 1e6,
+                     (long long)calls[xrt::perf::Texture]);
+            }
         }
         last = now;
         if (!windowStart) windowStart = now;
         frames++;
         if (now - windowStart >= 2000000000) {
-            LOGI("frames: %.1f fps, worst %.1f ms, %d over 50 ms", frames * 1e9 / double(now - windowStart), worst / 1e6,
-                 hitches);
+            LOGI("frames: %.1f fps, worst %.1f ms, %d over 30 ms [<15:%d 15-18:%d 18-25:%d 25-31:%d 31-40:%d >40:%d]",
+                 frames * 1e9 / double(now - windowStart), worst / 1e6, hitches, hist[0], hist[1], hist[2], hist[3], hist[4],
+                 hist[5]);
+            for (int& h : hist) h = 0;
             windowStart = now;
             frames = hitches = 0;
             worst = 0;
@@ -155,7 +192,7 @@ void AndroidPlatform::swapBuffers() {
 }
 
 void AndroidPlatform::setSwapInterval(int) {
-    if (display_ != EGL_NO_DISPLAY) eglSwapInterval(display_, fps_ > 0 ? 1 : 0);
+    if (display_ != EGL_NO_DISPLAY) eglSwapInterval(display_, swapInterval_);
 }
 
 void* AndroidPlatform::glProc(const char* name) {

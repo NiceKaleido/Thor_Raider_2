@@ -21,11 +21,12 @@ public:
     void setPad(const xrt::PadState& p);
     void setDriverMode(int mode) { driverMode_ = mode; }
     void setFpsLimit(int fps) { fps_ = fps; }
+    void setDisplayRefresh(float hz) { displayMilliHz_ = int(hz * 1000.0f + 0.5f); }
 
     bool createWindow(const std::string&, int, int) override { return true; }
     void windowSize(int& w, int& h) override;
     void displaySize(int& w, int& h) override;
-    int refreshRate() override { return 60; }
+    int refreshRate() override { return (displayMilliHz_.load() + 500) / 1000; }
     bool createGLContext() override;
     bool makeCurrent(bool current) override;
     void swapBuffers() override;
@@ -60,7 +61,11 @@ private:
     bool bptc_ = false;
     int driverMode_ = 0;
     std::atomic<int> fps_{60};
+    std::atomic<int> displayMilliHz_{60000};
     int appliedFps_ = -1;
+    int appliedMilliHz_ = -1;
+    int swapInterval_ = 1;
+    bool softwarePacing_ = false;
     int64_t nextFrameNs_ = 0;
     std::string glInfo_;
     void* gles_ = nullptr;

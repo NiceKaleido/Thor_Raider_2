@@ -265,6 +265,10 @@ JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_setFps(JNIEnv*, jo
     thor::androidPlatform().setFpsLimit(fps);
 }
 
+JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_setDisplayRefresh(JNIEnv*, jobject, jfloat hz) {
+    if (hz > 1.0f) thor::androidPlatform().setDisplayRefresh(hz);
+}
+
 JNIEXPORT jint JNICALL Java_dev_thorraider_tr456_NativeBridge_currentGame(JNIEnv*, jobject) { return xrt::currentGame(); }
 
 JNIEXPORT jintArray JNICALL Java_dev_thorraider_tr456_NativeBridge_laraStatus(JNIEnv* env, jobject) {

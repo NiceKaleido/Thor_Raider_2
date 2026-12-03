@@ -1,3 +1,4 @@
+#include "xrt/perf.h"
 #include "xrt/platform.h"
 #include "xrt/runtime.h"
 #include "xrt/glsl_es.h"
@@ -144,6 +145,7 @@ bool isBptc(GLenum f) { return f == kBptc || f == kBptcSrgb; }
 bool needDecode(GLenum f) { return isBptc(f) && !platform().supportsBptc(); }
 
 void w_glCompressedTexImage2D(GLenum t, GLint level, GLenum fmt, GLsizei w, GLsizei h, GLint border, GLsizei size, const void* data) {
+    perf::Scope perfScope(perf::Texture);
     if (!needDecode(fmt)) return p_glCompressedTexImage2D(t, level, fmt, w, h, border, size, data);
     std::vector<uint8_t> rgba;
     if (data) rgba = decodeBc7(w, h, 1, data);
@@ -152,6 +154,7 @@ void w_glCompressedTexImage2D(GLenum t, GLint level, GLenum fmt, GLsizei w, GLsi
 
 void w_glCompressedTexImage3D(GLenum t, GLint level, GLenum fmt, GLsizei w, GLsizei h, GLsizei d, GLint border, GLsizei size,
                               const void* data) {
+    perf::Scope perfScope(perf::Texture);
     if (!needDecode(fmt)) return p_glCompressedTexImage3D(t, level, fmt, w, h, d, border, size, data);
     std::vector<uint8_t> rgba;
     if (data) rgba = decodeBc7(w, h, d, data);
@@ -160,6 +163,7 @@ void w_glCompressedTexImage3D(GLenum t, GLint level, GLenum fmt, GLsizei w, GLsi
 
 void w_glCompressedTexSubImage3D(GLenum t, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum fmt,
                                  GLsizei size, const void* data) {
+    perf::Scope perfScope(perf::Texture);
     if (!needDecode(fmt)) return p_glCompressedTexSubImage3D(t, level, x, y, z, w, h, d, fmt, size, data);
     std::vector<uint8_t> rgba = decodeBc7(w, h, d, data);
     p_glTexSubImage3D(t, level, x, y, z, w, h, d, kRgba, kUByte, rgba.data());
@@ -202,7 +206,12 @@ void w_glShaderSource(GLuint shader, GLsizei count, const char* const* strings, 
             vertex = gShaderTypes[shader] == 0x8b31;
         }
         std::string es, log;
-        if (translateToEs(all, vertex, es, &log)) all = es;
+        bool ok;
+        {
+            perf::Scope perfScope(perf::ShaderTranslate);
+            ok = translateToEs(all, vertex, es, &log);
+        }
+        if (ok) all = es;
         else fprintf(stderr, "xrt gl: shader %u could not be translated to GLSL ES:\n%s\n", shader, log.c_str());
     }
     const char* p = all.c_str();
@@ -210,6 +219,7 @@ void w_glShaderSource(GLuint shader, GLsizei count, const char* const* strings, 
 }
 
 void w_glCompileShader(GLuint s) {
+    perf::Scope perfScope(perf::ShaderCompile);
     p_glCompileShader(s);
     GLint ok = 0;
     p_glGetShaderiv(s, 0x8b81, &ok);
@@ -222,6 +232,7 @@ void w_glCompileShader(GLuint s) {
 }
 
 void w_glLinkProgram(GLuint p) {
+    perf::Scope perfScope(perf::ShaderCompile);
     p_glLinkProgram(p);
     GLint ok = 0;
     p_glGetProgramiv(p, 0x8b82, &ok);
@@ -300,18 +311,21 @@ GLint sizedInternal(GLint internal, GLenum format, GLenum type) {
 }
 
 void t_glTexImage3D(GLenum a, GLint b, GLint c, GLsizei d, GLsizei e, GLsizei f, GLint g, GLenum h, GLenum i, const void* j) {
+    perf::Scope perfScope(perf::Texture);
     traceOnce("glTexImage3D", GLenum(c), h, i);
     std::vector<uint8_t> tmp;
     fixupUpload(h, i, d * e * f, j, tmp);
     p_glTexImage3D(a, b, sizedInternal(c, h, i), d, e, f, g, h, i, j);
 }
 void t_glTexSubImage3D(GLenum a, GLint b, GLint c, GLint d, GLint e, GLsizei f, GLsizei g, GLsizei h, GLenum i, GLenum j, const void* k) {
+    perf::Scope perfScope(perf::Texture);
     traceOnce("glTexSubImage3D", 0, i, j);
     std::vector<uint8_t> tmp;
     fixupUpload(i, j, f * g * h, k, tmp);
     p_glTexSubImage3D(a, b, c, d, e, f, g, h, i, j, k);
 }
 void t_glTexImage2D(GLenum a, GLint b, GLint c, GLsizei d, GLsizei e, GLint f, GLenum g, GLenum h, const void* i) {
+    perf::Scope perfScope(perf::Texture);
     traceOnce("glTexImage2D", GLenum(c), g, h);
     std::vector<uint8_t> tmp;
     fixupUpload(g, h, d * e, i, tmp);

@@ -13,7 +13,9 @@ All notable changes to Thor Raider IV-VI. Versions follow [Semantic Versioning](
 - `rcl`/`rcr`, register-bounded jump tables, condition variables, `RtlUnwind` stub, and the GL calls the IV-VI renderer needs.
 - Heap blocks get 64 zeroed bytes of tail slack, like Windows' heap. TR6 reads 8 bytes past the end of a `.TMT` file buffer when it starts a level; Android's allocator places large blocks against a guard page, so this crashed on the Thor.
 - Paths inside the install folder resolve through cached directory listings instead of `access()`/`readdir` calls. On the Thor's FUSE-backed `/sdcard` this cut the freeze when switching games in the menu from about 2.1 s to 0.5 s.
-- Frame pacing is logged every 2 s (`frames: … fps, worst … ms`), and the app is `profileable` from adb for `simpleperf`.
+- The dispatch table behind every indirect call and jump is now read without a lock (a flat open-addressing table written only under the existing mutex). libc++'s `shared_mutex` takes an internal mutex even for readers; with TR5's four video-decoder threads running, that lock used ~40% of CPU.
+- Frame pacing: when the frame limit divides the display refresh (60 fps on 60 Hz, or 60 on 120 Hz), vsync alone paces the game (swap interval 1 or 2) instead of a software timer on top of vsync. The app reports display mode changes to native code.
+- Frame pacing is logged every 2 s (`frames: … fps, worst … ms` plus a frame-time histogram). Frames over 30 ms log a `hitch:` line with the time spent in file I/O, shader translation/compilation and texture uploads during that frame. The app is `profileable` from adb for `simpleperf`.
 
 ### Known limitations
 - The lower screen has Options and Trophies only; inventory, map, saves and stats are not ported yet.

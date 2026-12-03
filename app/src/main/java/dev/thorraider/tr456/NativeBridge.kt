@@ -16,6 +16,7 @@ object NativeBridge {
     external fun startGame(installDir: String, dataDir: String, cacheDir: String, driverMode: Int, args: String, fps: Int)
     external fun currentGame(): Int
     external fun setFps(fps: Int)
+    external fun setDisplayRefresh(hz: Float)
     external fun setControllerType(type: Int)
     external fun setGameHudHidden(hidden: Boolean)
     external fun laraStatus(): IntArray
