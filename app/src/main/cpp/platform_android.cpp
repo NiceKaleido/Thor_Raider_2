@@ -7,6 +7,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <thread>
 #include <chrono>
 #include <cstring>
@@ -123,6 +124,30 @@ void AndroidPlatform::swapBuffers() {
         }
     }
     eglSwapBuffers(display_, surface_);
+    {
+        // Frame pacing stats, logged every 2 s: average fps, worst frame and
+        // how many frames took longer than 50 ms (the hitches players notice).
+        static int64_t windowStart = 0, last = 0, worst = 0;
+        static int frames = 0, hitches = 0;
+        timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+        if (last) {
+            int64_t dt = now - last;
+            worst = std::max(worst, dt);
+            if (dt > 50000000) hitches++;
+        }
+        last = now;
+        if (!windowStart) windowStart = now;
+        frames++;
+        if (now - windowStart >= 2000000000) {
+            LOGI("frames: %.1f fps, worst %.1f ms, %d over 50 ms", frames * 1e9 / double(now - windowStart), worst / 1e6,
+                 hitches);
+            windowStart = now;
+            frames = hitches = 0;
+            worst = 0;
+        }
+    }
     if (xrt::gamePaused()) {
         xrt::waitWhileGamePaused();
         nextFrameNs_ = 0;

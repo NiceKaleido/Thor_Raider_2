@@ -134,8 +134,61 @@ Paths& paths() {
     return p;
 }
 
+std::string Paths::resolveUnderRoot(const std::string& path) {
+    // Caller holds mu. Walk the components below root through cached listings.
+    std::string cur = root;
+    while (cur.size() > 1 && cur.back() == '/') cur.pop_back();
+    size_t pos = cur.size();
+    bool found = true;
+    while (pos < path.size()) {
+        while (pos < path.size() && path[pos] == '/') ++pos;
+        if (pos >= path.size()) break;
+        size_t end = path.find('/', pos);
+        if (end == std::string::npos) end = path.size();
+        std::string part = path.substr(pos, end - pos);
+        pos = end;
+        if (found && part != "." && part != "..") {
+            auto it = listings.find(cur);
+            if (it == listings.end()) {
+                auto& m = listings[cur];
+                if (DIR* d = opendir(cur.c_str())) {
+                    while (dirent* e = readdir(d)) m.emplace(lower(e->d_name), e->d_name);
+                    closedir(d);
+                }
+                it = listings.find(cur);
+            }
+            auto hit = it->second.find(lower(part));
+            if (hit != it->second.end()) part = hit->second;
+            else found = false;
+        }
+        cur += "/" + part;
+    }
+    return cur;
+}
+
+void Paths::invalidate(const std::string& hostPath) {
+    std::lock_guard g(mu);
+    cache.erase(hostPath);
+    std::string dir = fs::path(hostPath).parent_path().string();
+    // Drop the listing of every ancestor too: create_directories may have
+    // added intermediate folders.
+    while (!dir.empty() && dir.size() >= root.size()) {
+        listings.erase(dir);
+        size_t slash = dir.find_last_of('/');
+        if (slash == std::string::npos || slash == 0) break;
+        dir.resize(slash);
+    }
+}
+
 std::string Paths::resolveCase(const std::string& path) {
-    if (path.empty() || access(path.c_str(), F_OK) == 0) return path;
+    if (path.empty()) return path;
+    std::string rt = root;
+    while (rt.size() > 1 && rt.back() == '/') rt.pop_back();
+    if (!rt.empty() && path.size() > rt.size() && path.compare(0, rt.size(), rt) == 0 && path[rt.size()] == '/') {
+        std::lock_guard g(mu);
+        return resolveUnderRoot(path);
+    }
+    if (access(path.c_str(), F_OK) == 0) return path;
     std::lock_guard g(mu);
     auto it = cache.find(path);
     if (it != cache.end()) return it->second;
@@ -201,9 +254,17 @@ struct HeapBlock {
 constexpr uint64_t kHeapMagic = 0x5452484541504d4bull;
 constexpr uint64_t kProcessHeap = 0x0000000000a10000ull;
 
+// Windows' heap always leaves slack after a block, and the games rely on it:
+// TR6 copies a .TMT payload 8 bytes past the end of the file buffer it read
+// it from. Android's allocator butts large blocks against a guard page, so we
+// pad every block (zeroed, so overreads are deterministic).
+constexpr uint64_t kHeapSlack = 64;
+
 void* heapAlloc(uint64_t, uint32_t flags, uint64_t size) {
-    auto* b = static_cast<HeapBlock*>((flags & 0x8) ? calloc(1, size + sizeof(HeapBlock)) : malloc(size + sizeof(HeapBlock)));
+    auto* b = static_cast<HeapBlock*>((flags & 0x8) ? calloc(1, size + sizeof(HeapBlock) + kHeapSlack)
+                                                    : malloc(size + sizeof(HeapBlock) + kHeapSlack));
     if (!b) return nullptr;
+    if (!(flags & 0x8)) std::memset(reinterpret_cast<uint8_t*>(b + 1) + size, 0, kHeapSlack);
     b->size = size;
     b->magic = kHeapMagic;
     return b + 1;
@@ -227,9 +288,10 @@ void* heapReAlloc(uint64_t, uint32_t flags, void* p, uint64_t size) {
     if (!p) return heapAlloc(0, flags, size);
     HeapBlock* b = blockOf(p);
     uint64_t old = b->size;
-    auto* nb = static_cast<HeapBlock*>(realloc(b, size + sizeof(HeapBlock)));
+    auto* nb = static_cast<HeapBlock*>(realloc(b, size + sizeof(HeapBlock) + kHeapSlack));
     if (!nb) return nullptr;
     nb->size = size;
+    std::memset(reinterpret_cast<uint8_t*>(nb + 1) + size, 0, kHeapSlack);
     if ((flags & 0x8) && size > old) std::memset(reinterpret_cast<uint8_t*>(nb + 1) + old, 0, size - old);
     return nb + 1;
 }
@@ -951,6 +1013,7 @@ uint64_t createFileW(const char16_t* name, uint32_t access, uint32_t, void*, uin
     }
     if (flags & O_CREAT) fs::create_directories(fs::path(path).parent_path());
     int fd = open(path.c_str(), flags | O_CLOEXEC, 0644);
+    if (fd >= 0 && (flags & O_CREAT)) paths().invalidate(path);
     if (getenv("XRT_TRACE_FILES")) fprintf(stderr, "xrt: CreateFile %s -> %s %s\n", win.c_str(), path.c_str(), fd >= 0 ? "ok" : "FAIL");
     if (fd < 0) {
         setLastError(errno == ENOENT ? 2 : errno == EEXIST ? 80 : 5);
@@ -1041,7 +1104,9 @@ uint32_t createDirectoryW(const char16_t* name, void*) {
         setLastError(183);
         return 0;
     }
-    return fs::create_directories(path, ec) ? 1 : 0;
+    bool ok = fs::create_directories(path, ec);
+    if (ok) paths().invalidate(path);
+    return ok ? 1 : 0;
 }
 
 struct Find : Object {

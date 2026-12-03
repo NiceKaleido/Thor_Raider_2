@@ -18,6 +18,8 @@
         android:extractNativeLibs="false"
         android:hasFragileUserData="true">
 
+        <profileable android:shell="true" />
+
         <activity
             android:name=".LauncherActivity"
             android:exported="true"

@@ -39,7 +39,14 @@ struct Paths {
     std::string writable;
     std::mutex mu;
     std::unordered_map<std::string, std::string> cache;
+    // Listings of directories under `root` (read-only game files), keyed by
+    // host directory path, mapping lower-cased names to their real spelling.
+    // Resolving there costs no syscalls after the first visit; on Android's
+    // FUSE-backed /sdcard every access() or readdir is a slow round trip.
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> listings;
     std::string resolveCase(const std::string& path);
+    std::string resolveUnderRoot(const std::string& path);
+    void invalidate(const std::string& hostPath);
     std::string toHost(const std::string& windowsPath);
 };
 
