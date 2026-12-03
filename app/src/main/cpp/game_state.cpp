@@ -1,3 +1,9 @@
+#ifdef __APPLE__
+#include <mach/mach.h>
+#else
+#include <sys/uio.h>
+#include <unistd.h>
+#endif
 #include "game_state.h"
 
 #include "xrt/runtime.h"
@@ -77,6 +83,18 @@ template <typename T> T peek(uint64_t a) {
     T v;
     std::memcpy(&v, reinterpret_cast<const void*>(a), sizeof v);
     return v;
+}
+
+// Reads memory that may not be mapped (pointers taken from game memory) without faulting.
+bool safeRead(uint64_t a, void* out, size_t n) {
+    if (a < 0x10000) return false;
+#ifdef __APPLE__
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), vm_address_t(a), vm_size_t(n), vm_address_t(out), &got) == KERN_SUCCESS && got == n;
+#else
+    iovec local{out, n}, remote{reinterpret_cast<void*>(a), n};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == ssize_t(n);
+#endif
 }
 
 enum class CommandKind { Use, Sound, Holster, QuickSave, Choose };
@@ -598,9 +616,41 @@ LevelStats readStats() {
     return st;
 }
 
+// TR4 and TR5 (build 19923088). Both keep the I-III field order at the start
+// of the Lara struct; the Lara item pointer moved to +0x1C0 (I-III: +0x1B0).
+// Found with XRT_DUMP / XRT_SCANPTR in the macOS harness (Cambodia, Rome).
+struct ProfileIV {
+    const char* module;
+    uint32_t lara;
+};
+constexpr ProfileIV kProfilesIV[] = {{"tomb4.dll", 0x4f3d80}, {"tomb5.dll", 0x4ee680}};
+constexpr uint32_t kLaraItemIV = 0x1c0;
+
+LaraStatus readLaraStatusIV(int game) {
+    LaraStatus s;
+    s.game = game;
+    const ProfileIV& p = kProfilesIV[game - 4];
+    xrt::Module* m = xrt::Runtime::get().moduleByName(p.module);
+    if (!m || !m->image) return s;
+    uint64_t lara = m->base + p.lara;
+    uint64_t item = peek<uint64_t>(lara + kLaraItemIV);
+    int16_t hp = 0;
+    if (!safeRead(item + kHitPoints, &hp, sizeof hp)) return s;
+    if (hp < -2000 || hp > 30000) return s;
+    s.inLevel = true;
+    s.health = hp;
+    s.air = peek<int16_t>(lara + kAir);
+    s.airMax = 1800;
+    s.gunType = peek<int16_t>(lara + kGunType);
+    s.gunStatus = peek<int16_t>(lara + kGunStatus);
+    for (int& a : s.ammo) a = -1; // ammo counters not mapped yet
+    return s;
+}
+
 LaraStatus readLaraStatus() {
     LaraStatus s;
     int game = xrt::currentGame();
+    if (game == 4 || game == 5) return readLaraStatusIV(game);
     if (game < 1 || game > 3) return s;
     s.game = game;
     const Profile& p = kProfiles[game];

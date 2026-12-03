@@ -443,3 +443,17 @@ A TR2 callback (`tomb2.dll+0x7ABF0`) was only referenced through `lea r9, [rip+�
 5. Companion screen: status (health, air, TR3 sprint, ammo), discovered-area map, inventory, save/load, settings.
 6. Steam: login ✔, pinned depot download ✔, cloud save import ✔. achievements tab and achievement sync ✔. Still to do: cloud upload.
 7. Release workflow ✔. Still to do: polish and full playthrough validation.
+
+### Lara data (IV-V)
+
+Found with `XRT_DUMP` and `XRT_SCANPTR` in the macOS harness (build 19923088). TR4 and TR5 keep the I-III field order at the start of the Lara struct; the item pointer moved by 16 bytes.
+
+| | TR4 `tomb4.dll` | TR5 `tomb5.dll` |
+| --- | --- | --- |
+| `Lara` struct | `0x4F3D80` | `0x4EE680` |
+| `gun_status` / `gun_type` | `+0x02` / `+0x04` | `+0x02` / `+0x04` |
+| `air` | `+0x16` (max 1800) | `+0x16` |
+| `LaraItem` pointer | `+0x1C0` | `+0x1C0` |
+| Hit points | `LaraItem + 0x26` (max 1000) | `LaraItem + 0x26` |
+
+`XRT_SCANPTR="module:seconds:value:maxoff"` follows every pointer-sized value in a module image and prints where an int16 equals `value` within `maxoff` bytes. TR6 uses a different engine; its Lara data is not mapped yet.

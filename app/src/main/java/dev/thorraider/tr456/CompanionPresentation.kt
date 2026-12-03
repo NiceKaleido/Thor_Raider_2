@@ -114,6 +114,7 @@ fun CompanionScreen(host: android.app.Activity, presentation: CompanionPresentat
                     }
                 }
             }
+            if (AppState.inGame) dev.thorraider.tr456.ui.StatusStrip()
             BronzePanel(Modifier.fillMaxWidth().weight(1f)) {
                 if (tab == "Map") dev.thorraider.tr456.ui.MapPanel(Modifier.fillMaxSize()) else Box(Modifier.verticalScroll(rememberScrollState())) {
                     when (tab) {
