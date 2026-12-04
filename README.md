@@ -455,5 +455,6 @@ Found with `XRT_DUMP` and `XRT_SCANPTR` in the macOS harness (build 19923088). T
 | `air` | `+0x16` (max 1800) | `+0x16` |
 | `LaraItem` pointer | `+0x1C0` | `+0x1C0` |
 | Hit points | `LaraItem + 0x26` (max 1000) | `LaraItem + 0x26` |
+| Current level (byte, 0 = title) | `0x664F10` | `0x65EB80` |
 
 `XRT_SCANPTR="module:seconds:value:maxoff"` follows every pointer-sized value in a module image and prints where an int16 equals `value` within `maxoff` bytes. TR6 uses a different engine; its Lara data is not mapped yet.

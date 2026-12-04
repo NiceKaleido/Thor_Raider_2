@@ -76,7 +76,7 @@ class LauncherActivity : ComponentActivity() {
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GameText("Thor Raider", height = 40.dp, fallback = Classic.title.copy(fontSize = 44.sp))
-                    GameText("Remastered I  II  III", height = 18.dp, fallback = Classic.heading)
+                    GameText("Remastered IV  V  VI", height = 18.dp, fallback = Classic.heading)
                     Text(
                         when {
                             !settings.installLooksValid() -> "Choose your game folder in the options" + if (hasSecond) " on the lower screen." else "."

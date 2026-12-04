@@ -52,12 +52,24 @@ object ThemeState {
             else -> 1
         }
 
-    val palette: Palette get() = palettes[activeGame - 1]
+    // Outside a game with the automatic theme, the launcher uses the app icon's colours:
+    // night blue-slate, silver and turquoise.
+    val usingAppPalette: Boolean get() = choice == 0 && runningGame == 0
+    val palette: Palette get() = if (usingAppPalette) appPalette else palettes[activeGame - 1]
 
+    private val appPalette = Palette(
+        Color(0xFF0D1722), Color(0xFF1A2C3C), Color(0xFF8FA6B8), Color(0xFFC9D5DE),
+        Color(0xFF2E4A63), Color(0xFF3CC6C0), Color(0xFFDDE6EC), Color(0xFF8496A6),
+    )
+
+    // Slots 1-3 are IV, V and VI. Colours sampled from each game's main menu and logo.
     private val palettes = listOf(
-        Palette(Color(0xFF15110D), Color(0xFF2A221A), Color(0xFFB0823F), Color(0xFFE2B86A), Color(0xFF6E4E22), Color(0xFFF2A33A), Color(0xFFE8DCC0), Color(0xFF9C8E76)),
-        Palette(Color(0xFF0B130D), Color(0xFF1A2A1D), Color(0xFF3F9C46), Color(0xFF8EDC7E), Color(0xFF1F5426), Color(0xFFC6F08A), Color(0xFFDDEBD8), Color(0xFF86A08A)),
-        Palette(Color(0xFF140B08), Color(0xFF2C1810), Color(0xFFC8662A), Color(0xFFF6EDE3), Color(0xFF6E2E12), Color(0xFFFF9A3C), Color(0xFFF1E4D6), Color(0xFFA88F7E), listOf(Color(0xFFFFE39A), Color(0xFFF5A648), Color(0xFFC9581E))),
+        // IV The Last Revelation: tomb sandstone, the logo's gold and flame orange.
+        Palette(Color(0xFF1A130C), Color(0xFF3E2D1B), Color(0xFFB8894A), Color(0xFFE8C98A), Color(0xFF6B4A2B), Color(0xFFE0874A), Color(0xFFF0E4CC), Color(0xFFA89474)),
+        // V Chronicles: weathered grave stone, ivy, gold lettering and a dusk sky.
+        Palette(Color(0xFF17140F), Color(0xFF3A3528), Color(0xFFA58855), Color(0xFFE7C87A), Color(0xFF4F5A3A), Color(0xFFD77F37), Color(0xFFECE4D2), Color(0xFF9C9480)),
+        // VI The Angel of Darkness: navy night, the silver logo and the menu's periwinkle.
+        Palette(Color(0xFF05080F), Color(0xFF121C2D), Color(0xFF98928C), Color(0xFFDFDEDA), Color(0xFF323B52), Color(0xFF8C98E0), Color(0xFFE6E8EE), Color(0xFF8790A4)),
     )
 }
 
@@ -118,7 +130,15 @@ fun BronzePanel(modifier: Modifier = Modifier, content: @Composable BoxScope.() 
     Box(
         modifier
             .border(BorderStroke(2.dp, Brush.linearGradient(listOf(p.accentLight, p.accent, p.accentDeep))), shape)
-            .background(p.stoneDark.copy(alpha = 0.82f), shape)
+            .background(Brush.verticalGradient(listOf(p.stone.copy(alpha = 0.62f), p.stoneDark.copy(alpha = 0.78f))), shape)
+            .drawBehind {
+                // A thin highlight line under the top edge, in the theme's highlight colour.
+                val inset = 14.dp.toPx()
+                drawLine(
+                    Brush.horizontalGradient(listOf(Color.Transparent, p.highlight.copy(alpha = 0.55f), Color.Transparent)),
+                    Offset(inset, 4.dp.toPx()), Offset(size.width - inset, 4.dp.toPx()), strokeWidth = 1.5.dp.toPx(),
+                )
+            }
             .padding(18.dp),
         content = content,
     )

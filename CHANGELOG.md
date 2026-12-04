@@ -5,7 +5,8 @@ All notable changes to Thor Raider IV-VI. Versions follow [Semantic Versioning](
 ## [Unreleased]
 
 ### Added
-- Status strip on the lower screen for TR4 and TR5: health, air while diving, and the weapon in Lara's hands. TR6 follows once its Lara data is mapped.
+- Status strip on the lower screen for TR4 and TR5: health, air while diving, and the weapon in Lara's hands. It is hidden on the title screens. TR6 follows once its Lara data is mapped.
+- Own look for IV-VI: a launcher icon and launcher colours in night blue, silver and turquoise, the title "Remastered IV V VI", and lower-screen themes for each game with colours taken from its main menu (IV sandstone and gold with stepped pyramids, V grave stone and gold with gothic arches, VI navy and silver with clockwork).
 - First port of Tomb Raider IV-VI Remastered (Steam build 19923088), based on the Thor Raider I-III translator and runtime. IV, V and VI boot and play in the macOS harness.
 - Separate Android app (`dev.thorraider.tr456`) that installs next to Thor Raider I-III, with Steam sign-in, download of build 19923088, the optional achievements tab and achievement sync, playing status on Steam (playtime), and Steam Cloud save download and upload.
 - Runs on the AYN Thor: IV, V and VI reach gameplay at 60 fps.

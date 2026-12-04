@@ -622,8 +622,9 @@ LevelStats readStats() {
 struct ProfileIV {
     const char* module;
     uint32_t lara;
+    uint32_t level; // byte, gfCurrentLevel: 0 is the title (its menu runs a fly-through level with a Lara item)
 };
-constexpr ProfileIV kProfilesIV[] = {{"tomb4.dll", 0x4f3d80}, {"tomb5.dll", 0x4ee680}};
+constexpr ProfileIV kProfilesIV[] = {{"tomb4.dll", 0x4f3d80, 0x664f10}, {"tomb5.dll", 0x4ee680, 0x65eb80}};
 constexpr uint32_t kLaraItemIV = 0x1c0;
 
 LaraStatus readLaraStatusIV(int game) {
@@ -632,6 +633,7 @@ LaraStatus readLaraStatusIV(int game) {
     const ProfileIV& p = kProfilesIV[game - 4];
     xrt::Module* m = xrt::Runtime::get().moduleByName(p.module);
     if (!m || !m->image) return s;
+    if (peek<uint8_t>(m->base + p.level) == 0) return s;
     uint64_t lara = m->base + p.lara;
     uint64_t item = peek<uint64_t>(lara + kLaraItemIV);
     int16_t hp = 0;
