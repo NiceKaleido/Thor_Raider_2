@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Thor Raider IV-VI: night blue-slate, distinct from the brown stone of I-III. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#15110D" android:pathData="M0,0h108v108h-108z" />
-    <path android:fillColor="#3D3226" android:pathData="M0,36h108v2h-108z M0,72h108v2h-108z" />
+    <path android:fillColor="#0D1722" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#223A52" android:pathData="M0,36h108v2h-108z M0,72h108v2h-108z" />
 </vector>
