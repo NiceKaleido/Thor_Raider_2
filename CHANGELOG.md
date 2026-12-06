@@ -4,6 +4,9 @@ All notable changes to Thor Raider IV-VI. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+### Fixed
+- The lower screen now closes when the app goes to the background (Home or app switcher) and comes back with the game; before, it stayed on the second screen.
+
 ### Added
 - Status strip on the lower screen for TR4 and TR5: health, air while diving, and the weapon in Lara's hands. It is hidden on the title screens. TR6 follows once its Lara data is mapped.
 - Own look for IV-VI: a launcher icon and launcher colours in night blue, silver and turquoise, the title "Remastered IV V VI", and lower-screen themes for each game with colours taken from its main menu (IV sandstone and gold with stepped pyramids, V grave stone and gold with gothic arches, VI navy and silver with clockwork).
