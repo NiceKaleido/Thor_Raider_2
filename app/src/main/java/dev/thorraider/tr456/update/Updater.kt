@@ -32,7 +32,7 @@ import java.security.MessageDigest
  */
 object Updater {
     // The IV-VI repository is not published yet; until it is, the check simply finds no release.
-    private const val REPO = "NiceKaleido/Thor-Raider-4-6"
+    private const val REPO = "NiceKaleido/Thor_Raider_2"
     private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
     const val ACTION_INSTALL_RESULT = "dev.thorraider.tr456.UPDATE_INSTALL_RESULT"
 
