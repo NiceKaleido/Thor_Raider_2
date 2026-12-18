@@ -32,6 +32,15 @@ template <typename T> T rd(const std::vector<uint8_t>& d, size_t off) {
 
 }
 
+namespace {
+// ".../5/TEX" -> ".../4/TEX".
+std::string sharedTexDir(const std::string& texDir) {
+    size_t a = texDir.rfind('/');
+    size_t b = a == std::string::npos || a == 0 ? std::string::npos : texDir.rfind('/', a - 1);
+    return b == std::string::npos ? texDir : texDir.substr(0, b) + "/4/TEX";
+}
+}
+
 bool loadTrmModel(const std::string& path, const std::string& texDir, TrmModel& out, std::string* error) {
     std::ifstream in(path, std::ios::binary);
     std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -39,12 +48,17 @@ bool loadTrmModel(const std::string& path, const std::string& texDir, TrmModel& 
         if (error) *error = "not a TRM file: " + path;
         return false;
     }
-    uint32_t groups = rd<uint32_t>(d, 0x34);
-    if (groups == 0 || groups > 64) {
+    // Header: shader count at 4, that many 44-byte shader records, the texture count, that many u16 texture numbers
+    // (padded to 4 bytes), a zero dword, then the index and vertex counts. Byte 15 of each vertex picks the texture
+    // (1-based).
+    uint32_t shaders = rd<uint32_t>(d, 4);
+    size_t th = 8 + size_t(shaders) * 44;
+    uint32_t texCount = shaders <= 16 && th + 4 <= d.size() ? rd<uint32_t>(d, th) : 0;
+    if (texCount == 0 || texCount > 64 || th + 4 + size_t(texCount) * 2 + 16 > d.size()) {
         if (error) *error = "unsupported TRM layout";
         return false;
     }
-    size_t p = 0x38 + size_t(groups) * 8;
+    size_t p = th + 4 + (size_t(texCount) * 2 + 3) / 4 * 4 + 4;
     uint32_t ni = rd<uint32_t>(d, p), nv = rd<uint32_t>(d, p + 4);
     size_t io = p + 8, vo = io + size_t(ni) * 2;
     if (vo + size_t(nv) * 24 != d.size()) {
@@ -77,26 +91,36 @@ bool loadTrmModel(const std::string& path, const std::string& texDir, TrmModel& 
         out.radius = std::max(out.radius, std::sqrt(dx * dx + dy * dy + dz * dz));
     }
     out.groups.clear();
-    std::map<uint32_t, int> texIndex;
-    for (uint32_t g = 0; g < groups; ++g) {
-        uint32_t tex = rd<uint32_t>(d, 0x38 + size_t(g) * 8);
-        uint32_t start = rd<uint32_t>(d, 0x3c + size_t(g) * 8);
-        if (!texIndex.count(tex)) {
-            TrmTexture t;
-            if (!loadDdsImage(texDir + "/" + std::to_string(tex) + ".DDS", 512, t.rgba, t.width, t.height, false)) {
-                t.width = t.height = 1;
-                t.rgba = {160, 160, 160, 255};
-            }
-            texIndex[tex] = int(out.textures.size());
-            out.textures.push_back(std::move(t));
+    out.textures.clear();
+    for (uint32_t t = 0; t < texCount; ++t) {
+        TrmTexture tx;
+        const std::string file = "/" + std::to_string(rd<uint16_t>(d, th + 4 + size_t(t) * 2)) + ".DDS";
+        // V's EXTRA5_ models (HK, grapple, some puzzle items) use textures kept in IV's folder.
+        if (!loadDdsImage(texDir + file, 512, tx.rgba, tx.width, tx.height, false) &&
+            !loadDdsImage(sharedTexDir(texDir) + file, 512, tx.rgba, tx.width, tx.height, false)) {
+            tx.width = tx.height = 1;
+            tx.rgba = {160, 160, 160, 255};
         }
-        out.groups.push_back({start, texIndex[tex]});
+        out.textures.push_back(std::move(tx));
     }
-    std::sort(out.groups.begin(), out.groups.end(), [](const TrmGroup& a, const TrmGroup& b) { return a.start < b.start; });
+    // Sort the triangles by texture so each texture is one index range.
+    auto texOf = [&](uint16_t v) {
+        int t = v < nv ? int(d[vo + size_t(v) * 24 + 15]) - 1 : 0;
+        return t >= 0 && t < int(texCount) ? t : 0;
+    };
+    std::vector<std::vector<uint16_t>> byTex(texCount);
+    for (size_t t = 0; t + 2 < out.indices.size(); t += 3)
+        byTex[size_t(texOf(out.indices[t]))].insert(byTex[size_t(texOf(out.indices[t]))].end(), out.indices.begin() + long(t), out.indices.begin() + long(t) + 3);
+    out.indices.clear();
+    for (uint32_t t = 0; t < texCount; ++t) {
+        if (byTex[t].empty()) continue;
+        out.groups.push_back({uint32_t(out.indices.size()), int(t)});
+        out.indices.insert(out.indices.end(), byTex[t].begin(), byTex[t].end());
+    }
     return true;
 }
 
-void renderTrmModel(const TrmModel& m, float yaw, float pitch, int size, uint8_t* out, float objectPitch) {
+void renderTrmModel(const TrmModel& m, float yaw, float pitch, int size, uint8_t* out, float objectPitch, const float* itemRot) {
     const int ss = 2;
     const int S = size * ss;
     std::vector<float> depth(size_t(S) * S, 1e9f);
@@ -109,14 +133,56 @@ void renderTrmModel(const TrmModel& m, float yaw, float pitch, int size, uint8_t
     };
     std::vector<P> pv(m.vertices.size());
     const float L[3] = {0.35f, 0.75f, 0.56f};
+    float R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    if (itemRot) {
+        // The root mesh's own rotation (first animation frame: Y, X, Z order) goes under the ring's.
+        float F[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        {
+            float fx = itemRot[3], fy = itemRot[4], fz = itemRot[5];
+            float c1 = std::cos(fy), s1 = std::sin(fy), c2 = std::cos(fx), s2 = std::sin(fx), c3 = std::cos(fz), s3 = std::sin(fz);
+            const float FY[3][3] = {{c1, 0, s1}, {0, 1, 0}, {-s1, 0, c1}};
+            const float FX[3][3] = {{1, 0, 0}, {0, c2, -s2}, {0, s2, c2}};
+            const float FZ[3][3] = {{c3, -s3, 0}, {s3, c3, 0}, {0, 0, 1}};
+            float T[3][3];
+            for (int r = 0; r < 3; ++r)
+                for (int k = 0; k < 3; ++k) T[r][k] = FY[r][0] * FX[0][k] + FY[r][1] * FX[1][k] + FY[r][2] * FX[2][k];
+            for (int r = 0; r < 3; ++r)
+                for (int k = 0; k < 3; ++k) F[r][k] = T[r][0] * FZ[0][k] + T[r][1] * FZ[1][k] + T[r][2] * FZ[2][k];
+        }
+        float a = itemRot[0], b = itemRot[1], c = itemRot[2];
+        float ca = std::cos(a), sa = std::sin(a), cb = std::cos(b), sb = std::sin(b), cc = std::cos(c), sc = std::sin(c);
+        const float Ry[3][3] = {{ca, 0, sa}, {0, 1, 0}, {-sa, 0, ca}};
+        const float Rx[3][3] = {{1, 0, 0}, {0, cb, -sb}, {0, sb, cb}};
+        const float Rz[3][3] = {{cc, -sc, 0}, {sc, cc, 0}, {0, 0, 1}};
+        float T[3][3];
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) T[r][k] = Ry[r][0] * Rx[0][k] + Ry[r][1] * Rx[1][k] + Ry[r][2] * Rx[2][k];
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) R[r][k] = T[r][0] * Rz[0][k] + T[r][1] * Rz[1][k] + T[r][2] * Rz[2][k];
+        float RF[3][3];
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) RF[r][k] = R[r][0] * F[0][k] + R[r][1] * F[1][k] + R[r][2] * F[2][k];
+        std::memcpy(R, RF, sizeof R);
+        // The ring shows the rotated item turned half way around X (the game's y points down): flip y and z.
+        for (int k = 0; k < 3; ++k) {
+            R[1][k] = -R[1][k];
+            R[2][k] = -R[2][k];
+        }
+    }
     for (size_t i = 0; i < m.vertices.size(); ++i) {
         const TrmVertex& v = m.vertices[i];
-        float x = v.pos[0] - m.center[0], y0 = v.pos[1] - m.center[1], z0 = v.pos[2] - m.center[2];
+        float px0 = v.pos[0] - m.center[0], py0 = v.pos[1] - m.center[1], pz0 = v.pos[2] - m.center[2];
+        float x = R[0][0] * px0 + R[0][1] * py0 + R[0][2] * pz0;
+        float y0 = R[1][0] * px0 + R[1][1] * py0 + R[1][2] * pz0;
+        float z0 = R[2][0] * px0 + R[2][1] * py0 + R[2][2] * pz0;
+        float vn0 = R[0][0] * v.normal[0] + R[0][1] * v.normal[1] + R[0][2] * v.normal[2];
+        float vn1 = R[1][0] * v.normal[0] + R[1][1] * v.normal[1] + R[1][2] * v.normal[2];
+        float vn2 = R[2][0] * v.normal[0] + R[2][1] * v.normal[1] + R[2][2] * v.normal[2];
         float y = y0 * co - z0 * so, z = y0 * so + z0 * co;
-        float n1 = v.normal[1] * co - v.normal[2] * so, n2 = v.normal[1] * so + v.normal[2] * co;
+        float n1 = vn1 * co - vn2 * so, n2 = vn1 * so + vn2 * co;
         float x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
         float y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
-        float nx = v.normal[0] * cy + n2 * sy, nz1 = -v.normal[0] * sy + n2 * cy;
+        float nx = vn0 * cy + n2 * sy, nz1 = -vn0 * sy + n2 * cy;
         float ny = n1 * cp - nz1 * sp, nz = n1 * sp + nz1 * cp;
         float key = std::fabs(nx * L[0] + ny * L[1] + nz * L[2]);
         float fill = std::fabs(nz);

@@ -34,8 +34,6 @@ class GameFont(val image: ImageBitmap, val glyphs: Map<Char, GlyphRect>) {
     val pixelated: Boolean = image.width <= 512
 }
 
-private const val IV_VI_FONTS_DECODED = false
-
 object GameFonts {
     private val fonts = mutableStateMapOf<Int, GameFont>()
     private val loading = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
@@ -43,10 +41,9 @@ object GameFonts {
     var installDir: String = ""
 
     fun get(game: Int): GameFont? {
-        // The IV-VI font atlases use a different glyph layout than I-III, so the I-III glyph table maps to the
-        // wrong characters. Use the fallback typeface until the IV-VI layout is decoded.
-        if (!IV_VI_FONTS_DECODED) return null
-        val classic = ThemeState.classic
+        // VI's classic sheet is a packed atlas without the row layout the loader reads: VI always uses its
+        // remastered font (the same handwriting).
+        val classic = ThemeState.classic && game != 3
         val key = game * 2 + if (classic) 1 else 0
         fonts[key]?.let { return it }
         val now = android.os.SystemClock.elapsedRealtime()
@@ -86,10 +83,11 @@ object GameFonts {
 }
 
 @Composable
-fun GameText(text: String, height: Dp, fallback: TextStyle, modifier: Modifier = Modifier) {
+/** Draws [text] with the game's own font. [ink] recolours the glyphs in one solid colour (for labels on parchment). */
+fun GameText(text: String, height: Dp, fallback: TextStyle, modifier: Modifier = Modifier, ink: androidx.compose.ui.graphics.Color? = null) {
     val font = GameFonts.get(ThemeState.activeGame)
     if (font == null) {
-        Text(text, style = fallback, modifier = modifier)
+        Text(text, style = if (ink != null) fallback.copy(color = ink) else fallback, modifier = modifier)
         return
     }
     val density = LocalDensity.current
@@ -105,7 +103,7 @@ fun GameText(text: String, height: Dp, fallback: TextStyle, modifier: Modifier =
     val widthDp = with(density) { (widthUnits * scale).toDp() }
     val heightDp = with(density) { (lineUnits * scale).toDp() }
     val tint = ThemeState.palette.fontTint
-    val layered = if (tint != null) Modifier.graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen) else Modifier
+    val layered = if (tint != null || ink != null) Modifier.graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen) else Modifier
     Canvas(modifier.width(widthDp).height(heightDp).then(layered)) {
         var x = 0f
         for (c in text) {
@@ -125,7 +123,9 @@ fun GameText(text: String, height: Dp, fallback: TextStyle, modifier: Modifier =
             )
             x += (g.w + spacing) * scale
         }
-        if (tint != null) {
+        if (ink != null) {
+            drawRect(ink, blendMode = androidx.compose.ui.graphics.BlendMode.SrcIn)
+        } else if (tint != null) {
             val top = font.ascent - font.capHeight
             drawRect(
                 Brush.verticalGradient(tint, startY = top * scale, endY = font.ascent * scale),
@@ -135,3 +135,55 @@ fun GameText(text: String, height: Dp, fallback: TextStyle, modifier: Modifier =
     }
 }
 
+
+/**
+ * Multi-line text in the game's font: wraps at word boundaries to the available width (and at '\n').
+ * Falls back to [fallback] while the font is not loaded.
+ */
+@Composable
+fun GameParagraph(
+    text: String,
+    height: Dp,
+    fallback: TextStyle,
+    modifier: Modifier = Modifier,
+    ink: androidx.compose.ui.graphics.Color? = null,
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    val font = GameFonts.get(ThemeState.activeGame)
+    if (font == null) {
+        Text(
+            text, style = if (ink != null) fallback.copy(color = ink) else fallback, modifier = modifier,
+            maxLines = maxLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        return
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val scale = with(density) { height.toPx() } / font.capHeight
+        val spacing = font.capHeight * 0.06f
+        fun widthOf(s: String): Float = s.fold(0f) { acc, c -> acc + (font.glyphs[c]?.let { it.w + spacing } ?: font.spaceWidth.toFloat()) } * scale
+        val maxPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else Float.MAX_VALUE
+        val lines = ArrayList<String>()
+        for (para in text.split('\n')) {
+            var line = ""
+            for (word in para.split(' ')) {
+                val candidate = if (line.isEmpty()) word else "$line $word"
+                if (line.isNotEmpty() && widthOf(candidate) > maxPx) {
+                    lines.add(line)
+                    line = word
+                } else line = candidate
+            }
+            lines.add(line)
+        }
+        // Over the limit: the last shown line ends in "..." (words dropped until it fits).
+        if (lines.size > maxLines && maxLines > 0) {
+            val words = lines[maxLines - 1].split(' ').toMutableList()
+            while (words.size > 1 && widthOf(words.joinToString(" ") + "...") > maxPx) words.removeAt(words.size - 1)
+            while (lines.size > maxLines) lines.removeAt(lines.size - 1)
+            lines[maxLines - 1] = words.joinToString(" ").trimEnd('.', ',', ' ') + "..."
+        }
+        androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(height * 0.3f)) {
+            for (l in lines) GameText(l, height, fallback, ink = ink)
+        }
+    }
+}

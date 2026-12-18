@@ -49,8 +49,10 @@ target_link_libraries(xrt PUBLIC xlate PRIVATE glslang SPIRV glslang-default-res
 
 if(NOT ANDROID)
     find_package(SDL3 REQUIRED CONFIG)
-    add_executable(thor-host tools/thor_host.cpp tools/platform_sdl.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp/game_state.cpp)
-    target_include_directories(thor-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp)
+    set(THOR_APP_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp)
+    add_executable(thor-host tools/thor_host.cpp tools/platform_sdl.cpp ${THOR_APP_CPP}/game_state.cpp ${THOR_APP_CPP}/classic_model.cpp
+        ${THOR_APP_CPP}/trm_model.cpp ${THOR_APP_CPP}/game_font.cpp ${THOR_APP_CPP}/aod_model.cpp ${THOR_APP_CPP}/aod_map.cpp)
+    target_include_directories(thor-host PRIVATE ${THOR_APP_CPP} ${bcdec_SOURCE_DIR})
     target_link_libraries(thor-host PRIVATE xrt SDL3::SDL3)
     add_executable(xrt-shadertest tools/shader_test.cpp)
     target_link_libraries(xrt-shadertest PRIVATE xrt)

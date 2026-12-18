@@ -4,7 +4,7 @@ Native Android port of Tomb Raider IV-VI Remastered (The Last Revelation, Chroni
 
 This is the sister project of [Thor Raider I-III](https://github.com/NiceKaleido/Thor-Raider-1-3) and shares its translator and runtime (`shared/`). It installs as a separate app (`dev.thorraider.tr456`) next to the I-III one.
 
-**Status: early.** All three games boot and play in the macOS harness. The Android app builds; the lower screen currently has Options and the optional Trophies tab only. Inventory, map, saves and stats need per-game memory research for IV-VI and are not there yet.
+**Status:** all three games boot and play, in the macOS harness and on the Thor. IV and V have the full lower screen (status strip, inventory, map, saves, stats, photo mode). VI has the status strip (health, air, grip, weapon with ammo, health items), the inventory with 3D models (health items usable), the map (floor plan, no item markers), saves (save and load any slot in a level), stats and photo mode (all options on the lower screen, screenshots).
 
 The APK contains no game assets and no code derived from the game. The user's own Steam files are downloaded inside the app or imported from a folder. The x86-64 game binaries are then translated to ARM64 on the device and cached.
 
@@ -44,7 +44,7 @@ The APK contains no game assets and no code derived from the game. The user's ow
 
 - **Back** on the Thor (or **Guide** on an external controller) opens the options, which include Resume and Exit game.
 - **Bottom screen:**
-  - Tabs: Options, plus an optional Trophies tab (Options → Achievements) that lists your Steam achievements. The I-III game panels (status strip, inventory, map, saves, stats) are not ported to IV-VI yet.
+  - Tabs: Inventory, Map, Saves, Stats, Photo, Options, plus an optional Trophies tab (Options → Achievements) that lists your Steam achievements.
   - **Achievement sync:** with "Send unlocks to my Steam account" on, achievements you earn here are added to your Steam profile while you play. It is off by default, needs the Steam sign-in, and never removes achievements.
 - **Restart warning:** skip logos and game folder only apply when the game starts. If you change one during play, the options show "Restart required" with a Restart game button. Restarting ends the game process (progress since your last save is lost) and boots straight back in through a small helper activity running in its own process.
 - **Options:** theme, controller layout (Nintendo by default, matching the Thor; Xbox and PlayStation change the on-screen button prompts), frame rate (60, 120, Unlimited), vibration feedback and startup shortcuts.
@@ -457,4 +457,4 @@ Found with `XRT_DUMP` and `XRT_SCANPTR` in the macOS harness (build 19923088). T
 | Hit points | `LaraItem + 0x26` (max 1000) | `LaraItem + 0x26` |
 | Current level (byte, 0 = title) | `0x664F10` | `0x65EB80` |
 
-`XRT_SCANPTR="module:seconds:value:maxoff"` follows every pointer-sized value in a module image and prints where an int16 equals `value` within `maxoff` bytes. TR6 uses a different engine; its Lara data is not mapped yet.
+`XRT_SCANPTR="module:seconds:value:maxoff"` follows every pointer-sized value in a module image and prints where an int16 equals `value` within `maxoff` bytes. TR6 uses a different engine; see `readLaraStatusVI` / `readInventoryVI` in `game_state.cpp` for what is mapped.

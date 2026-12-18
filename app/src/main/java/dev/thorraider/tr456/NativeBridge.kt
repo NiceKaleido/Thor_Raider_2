@@ -19,16 +19,26 @@ object NativeBridge {
     external fun setDisplayRefresh(hz: Float)
     external fun setControllerType(type: Int)
     external fun setGameHudHidden(hidden: Boolean)
+    external fun setPhotoMenuHidden(hidden: Boolean)
     external fun laraStatus(): IntArray
     external fun inventory(): Array<String>
     external fun useItem(objectId: Int)
     external fun playSound(sfx: Int)
     external fun holster()
+    external fun chooseAmmo(weapon: Int, index: Int)
     external fun chooseItem(objectId: Int)
     external fun saveSlots(game: Int): Array<String>
     external fun mapState(): IntArray
     external fun room(room: Int): IntArray
     external fun mapItems(): IntArray
+    external fun photoMode(on: Boolean)
+    external fun photoActive(): Boolean
+    external fun photoOptions(): IntArray
+    external fun photoSet(option: Int, value: Int)
+    external fun photoOutfitUnlocks(): Int
+    external fun requestScreenshot()
+    external fun takeScreenshot(): IntArray?
+    external fun levelSprite(installDir: String, game: Int, level: String, objectId: Int): IntArray?
     external fun quickSave(slot: Int)
     external fun quickLoad(slot: Int)
     external fun titleLoad(slot: Int)
@@ -41,6 +51,7 @@ object NativeBridge {
     external fun loadAlignedModel(path: String, textureDir: String, installDir: String, game: Int, levelFile: String, objectId: Int): Int
     external fun loadClassicModel(installDir: String, game: Int, levelFile: String, objectId: Int): Int
     external fun renderModel(handle: Int, yaw: Float, pitch: Float, objectPitch: Float, size: Int, pixels: java.nio.ByteBuffer): Boolean
+    external fun renderModelRotated(handle: Int, yaw: Float, pitch: Float, rotY: Float, rotX: Float, rotZ: Float, frameX: Float, frameY: Float, frameZ: Float, size: Int, pixels: java.nio.ByteBuffer): Boolean
     external fun loadImage(path: String, maxWidth: Int, pixels: java.nio.ByteBuffer): IntArray?
     external fun loadFont(path: String, pixels: java.nio.ByteBuffer?): IntArray?
     external fun key(vk: Int, scan: Int, down: Boolean)

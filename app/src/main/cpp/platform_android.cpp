@@ -1,6 +1,7 @@
 #include "platform_android.h"
 
 #include "xrt/clock.h"
+#include "game_state.h"
 #include "xrt/perf.h"
 
 #include <EGL/eglext.h>
@@ -145,6 +146,7 @@ void AndroidPlatform::swapBuffers() {
             clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, nullptr);
         }
     }
+    if (captureCountdown_ > 0 && thor::photoCaptureReady() && --captureCountdown_ == 0) captureFrame();
     eglSwapBuffers(display_, surface_);
     {
         // Frame pacing stats, logged every 2 s: average fps, worst frame and
@@ -338,6 +340,51 @@ void AndroidPlatform::audioClose() {
         AAudioStream_close(stream_);
         stream_ = nullptr;
     }
+}
+
+// The photo menu is hidden first (setPhotoCapture) and the frame is read a few swaps after the game has hidden it,
+// so the shot shows only the scene. Read from the default framebuffer right before it is presented.
+void AndroidPlatform::requestCapture() {
+    thor::setPhotoCapture(true);
+    captureCountdown_ = 3;
+}
+
+void AndroidPlatform::captureFrame() {
+    int w = 0, h = 0;
+    windowSize(w, h);
+    if (w <= 0 || h <= 0) {
+        thor::setPhotoCapture(false);
+        return;
+    }
+    GLint fb = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    std::vector<uint8_t> rgba(size_t(w) * size_t(h) * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(fb));
+    thor::setPhotoCapture(false);
+    std::vector<uint32_t> argb(size_t(w) * size_t(h));
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* src = rgba.data() + size_t(h - 1 - y) * size_t(w) * 4;
+        uint32_t* dst = argb.data() + size_t(y) * size_t(w);
+        for (int x = 0; x < w; ++x, src += 4) dst[x] = 0xff000000u | (uint32_t(src[0]) << 16) | (uint32_t(src[1]) << 8) | src[2];
+    }
+    std::lock_guard g(captureMu_);
+    capture_ = std::move(argb);
+    captureW_ = w;
+    captureH_ = h;
+    captureReady_ = true;
+}
+
+bool AndroidPlatform::takeCapture(std::vector<uint32_t>& argb, int& w, int& h) {
+    std::lock_guard g(captureMu_);
+    if (!captureReady_) return false;
+    argb = std::move(capture_);
+    w = captureW_;
+    h = captureH_;
+    captureReady_ = false;
+    return true;
 }
 
 }

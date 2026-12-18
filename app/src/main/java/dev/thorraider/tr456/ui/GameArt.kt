@@ -90,59 +90,94 @@ private fun pyramidBands(p: Path, tile: Float, w: Float, h: Float) {
             x += tile * 1.25f
             i++
         }
-        y += tile * 2.8f
+        y += tile * 4.2f
     }
 }
 
-// V: rows of gothic lancet arches with a small rose window in each.
-private fun gothicArches(p: Path, tile: Float, w: Float, h: Float) {
-    var y = 0f
-    var row = 0
-    while (y < h + tile) {
-        var x = if (row % 2 == 0) 0f else -tile / 2
-        while (x < w + tile) {
-            p.moveTo(x, y + tile * 1.4f)
-            p.lineTo(x, y + tile * 0.55f)
-            p.quadraticTo(x, y + tile * 0.12f, x + tile / 2, y)
-            p.quadraticTo(x + tile, y + tile * 0.12f, x + tile, y + tile * 0.55f)
-            p.lineTo(x + tile, y + tile * 1.4f)
-            p.addOval(androidx.compose.ui.geometry.Rect(Offset(x + tile / 2, y + tile * 0.48f), tile * 0.14f))
-            p.moveTo(x + tile / 2, y + tile * 0.7f); p.lineTo(x + tile / 2, y + tile * 1.4f)
-            x += tile
+// A few forked lightning bolts, as on V's title screen.
+private fun lightning(p: Path, tile: Float, w: Float, h: Float, rnd: Random) {
+    val bolts = 2 + (w / (tile * 8)).toInt().coerceAtMost(3)
+    repeat(bolts) { b ->
+        var x = w * (b + 0.3f + rnd.nextFloat() * 0.4f) / bolts
+        var y = -tile * 0.2f
+        p.moveTo(x, y)
+        val end = h * (0.45f + rnd.nextFloat() * 0.35f)
+        while (y < end) {
+            x += (rnd.nextFloat() - 0.5f) * tile * 0.9f
+            y += tile * (0.25f + rnd.nextFloat() * 0.35f)
+            p.lineTo(x, y)
+            if (rnd.nextInt(5) == 0) {
+                var fx = x
+                var fy = y
+                repeat(3 + rnd.nextInt(3)) {
+                    fx += (rnd.nextFloat() - 0.2f) * tile * 0.6f * (if (b % 2 == 0) 1 else -1)
+                    fy += tile * (0.2f + rnd.nextFloat() * 0.25f)
+                    p.lineTo(fx, fy)
+                }
+                p.moveTo(x, y)
+            }
         }
-        y += tile * 1.9f
-        row++
     }
 }
 
-// VI: scattered clockwork gears and rings, after the game's main menu.
-private fun clockwork(p: Path, tile: Float, w: Float, h: Float, rnd: Random) {
-    val cell = tile * 2.6f
-    var y = 0f
-    var row = 0
-    while (y < h + cell) {
-        var x = if (row % 2 == 0) 0f else cell / 2
-        while (x < w + cell) {
-            val cx = x + (rnd.nextFloat() - 0.5f) * tile * 0.6f
-            val cy = y + (rnd.nextFloat() - 0.5f) * tile * 0.6f
-            val r = tile * (0.55f + rnd.nextFloat() * 0.45f)
-            p.addOval(androidx.compose.ui.geometry.Rect(Offset(cx, cy), r))
-            p.addOval(androidx.compose.ui.geometry.Rect(Offset(cx, cy), r * 0.38f))
-            val teeth = 10 + rnd.nextInt(6)
-            for (t in 0 until teeth) {
-                val a = (t * 2 * Math.PI / teeth).toFloat()
-                val c = kotlin.math.cos(a); val sn = kotlin.math.sin(a)
-                p.moveTo(cx + c * r, cy + sn * r); p.lineTo(cx + c * (r + tile * 0.16f), cy + sn * (r + tile * 0.16f))
+// VI: the remaster's front-end frames, drawn as a blueprint: vertical bands of double rules, zigzag and hatched
+// strips, rings with a hub on the rules, and a few arcs and diagonals.
+private fun blueprint(p: Path, tile: Float, w: Float, h: Float, rnd: Random) {
+    var x = tile * 0.3f
+    var band = 0
+    while (x < w + tile) {
+        val bw = tile * (0.35f + rnd.nextFloat() * 1.1f)
+        p.moveTo(x, 0f); p.lineTo(x, h)
+        p.moveTo(x + bw, 0f); p.lineTo(x + bw, h)
+        // Cycle through the band kinds (with a little jitter) so every screen shows all of them.
+        when ((band++ + rnd.nextInt(2)) % 4) {
+            0 -> { // zigzag strip
+                var y = 0f
+                val step = bw * 0.6f
+                p.moveTo(x, 0f)
+                var right = true
+                while (y < h) {
+                    y += step
+                    p.lineTo(if (right) x + bw else x, y)
+                    right = !right
+                }
             }
-            for (t in 0 until 4) {
-                val a = (t * Math.PI / 2 + rnd.nextFloat()).toFloat()
-                p.moveTo(cx + kotlin.math.cos(a) * r * 0.38f, cy + kotlin.math.sin(a) * r * 0.38f)
-                p.lineTo(cx + kotlin.math.cos(a) * r, cy + kotlin.math.sin(a) * r)
+            1 -> { // hatching
+                var y = -bw
+                while (y < h) {
+                    p.moveTo(x, y + bw); p.lineTo(x + bw, y)
+                    y += tile * 0.18f
+                }
             }
-            x += cell
+            2 -> { // panels: horizontal rules at uneven heights
+                var y = rnd.nextFloat() * tile
+                while (y < h) {
+                    p.moveTo(x, y); p.lineTo(x + bw, y)
+                    y += tile * (0.6f + rnd.nextFloat() * 1.6f)
+                }
+            }
+            else -> { // a ring with a hub, tied to the rule
+                var y = tile * (0.5f + rnd.nextFloat() * 2f)
+                while (y < h) {
+                    val r = bw * 0.45f + tile * 0.1f
+                    p.addOval(androidx.compose.ui.geometry.Rect(Offset(x + bw / 2, y), r))
+                    p.addOval(androidx.compose.ui.geometry.Rect(Offset(x + bw / 2, y), r * 0.3f))
+                    y += tile * (3f + rnd.nextFloat() * 3f)
+                }
+            }
         }
-        y += cell * 0.9f
-        row++
+        // Now and then a long diagonal brace across the next gap.
+        if (rnd.nextInt(3) == 0) {
+            val y0 = rnd.nextFloat() * h
+            p.moveTo(x + bw, y0); p.lineTo(x + bw + tile * 1.2f, y0 + tile * 1.6f)
+        }
+        x += bw + tile * (0.5f + rnd.nextFloat() * 1.5f)
+    }
+    // Large arcs rising from the bottom edge.
+    repeat(3) {
+        val cx = rnd.nextFloat() * w
+        val r = tile * (2.5f + rnd.nextFloat() * 2.5f)
+        p.addArc(androidx.compose.ui.geometry.Rect(Offset(cx, h + r * 0.35f), r), 180f, 180f)
     }
 }
 
@@ -154,28 +189,34 @@ fun GameBackdrop(modifier: Modifier = Modifier) {
         modifier.fillMaxSize().drawWithCache {
             val tile = 44.dp.toPx()
             val line = 1.6.dp.toPx()
-            val motif = p.accent.copy(alpha = 0.30f)
-            val motifDeep = Color.Black.copy(alpha = 0.45f)
+            // IV's pyramids stay faint (a frieze in the stone rather than a pattern on top of it).
+            val motif = p.accent.copy(alpha = if (ThemeState.usingAppPalette) 0.30f else when (game) { 1 -> 0.16f; 3 -> 0.5f; else -> 0.30f })
+            val motifDeep = Color.Black.copy(alpha = if (game == 1 && !ThemeState.usingAppPalette) 0.25f else 0.45f)
             val rnd = Random(game * 7919)
             val specks = List(1400) {
                 Triple(Offset(rnd.nextFloat() * size.width, rnd.nextFloat() * size.height), 0.6f + rnd.nextFloat() * 2.2f, rnd.nextFloat())
             }
             val motifPath = Path()
+            // V: only the storm's lightning, drawn with a glow.
+            val bolts = Path()
             when (if (ThemeState.usingAppPalette) 0 else game) {
                 0 -> diamondLattice(motifPath, tile, size.width, size.height)
                 1 -> pyramidBands(motifPath, tile, size.width, size.height)
-                2 -> gothicArches(motifPath, tile, size.width, size.height)
-                else -> clockwork(motifPath, tile, size.width, size.height, rnd)
+                2 -> lightning(bolts, tile * 1.4f, size.width, size.height, rnd)
+                else -> blueprint(motifPath, tile, size.width, size.height, rnd)
             }
+            val thin = if (game == 3) line * 0.8f else line
             onDrawBehind {
                 drawRect(Brush.verticalGradient(listOf(p.stone, p.stoneDark)))
                 for ((o, r, a) in specks) {
                     drawCircle(if (a > 0.5f) Color.Black.copy(alpha = a * 0.22f) else p.accentLight.copy(alpha = a * 0.06f), radius = r, center = o)
                 }
-                translate(line, line) {
-                    drawPath(motifPath, motifDeep, style = Stroke(width = line * 1.4f, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+                drawPath(bolts, Color(0xFF7FB4FF).copy(alpha = 0.16f), style = Stroke(width = line * 3.5f, join = StrokeJoin.Round))
+                drawPath(bolts, Color(0xFFDCEBFF).copy(alpha = 0.26f), style = Stroke(width = line * 0.9f, join = StrokeJoin.Round))
+                translate(thin, thin) {
+                    drawPath(motifPath, motifDeep, style = Stroke(width = thin * 1.4f, cap = StrokeCap.Square, join = StrokeJoin.Miter))
                 }
-                drawPath(motifPath, motif, style = Stroke(width = line, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+                drawPath(motifPath, motif, style = Stroke(width = thin, cap = StrokeCap.Square, join = StrokeJoin.Miter))
                 drawRect(
                     Brush.radialGradient(
                         listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),

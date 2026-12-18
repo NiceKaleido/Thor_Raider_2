@@ -19,6 +19,7 @@ import dev.thorraider.tr456.NativeBridge
 import kotlinx.coroutines.delay
 
 private const val FRAMES_PER_SECOND = 30
+// TR4 and TR5 print distance / 419 metres.
 private const val UNITS_PER_METRE = 419
 
 @Composable
@@ -36,16 +37,31 @@ fun StatsPanel() {
             GameText("Not in a level", height = 16.dp, fallback = Classic.body)
             return@Column
         }
+        if (ThemeState.runningGame == 3) {
+            // VI: the game's totals, as its statistics screen lists them (see readStatsVI for the fields).
+            val seconds = s[1] / FRAMES_PER_SECOND
+            StatRow("Time taken", "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60))
+            StatRow("Distance travelled", "${s[4] / UNITS_PER_METRE}m")
+            StatRow("Ammo used / Hits", "${s[2]} / ${s[3]}")
+            StatRow("Health restored", s[7].toString())
+            StatRow("Pickups", "${s[9]} / ${s[10]}")
+            if (s[13] >= 0) StatRow("Health items found", "${s[6]} / ${s[13]}")
+            StatRow("Chocobars found", "${s[11]} / ${s[12]}")
+            StatRow("Kills", s[5].toString())
+            return@Column
+        }
+        // Same rows and order as the game's own statistics screen (Sunglasses > Statistics).
         val seconds = s[1] / FRAMES_PER_SECOND
-        val time = "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
-        val medi = s[7] / 2.0
-        StatRow("Time taken", time)
-        StatRow("Secrets found", s[6].toString())
-        StatRow("Kills", s[5].toString())
-        StatRow("Ammo used", s[2].toString())
-        StatRow("Hits", s[3].toString())
-        StatRow("Health packs used", if (s[7] % 2 == 0) "%.0f".format(medi) else "%.1f".format(medi))
+        StatRow("Time taken", "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60))
         StatRow("Distance travelled", "${s[4] / UNITS_PER_METRE}m")
+        StatRow("Ammo used", s[2].toString())
+        StatRow("Health packs used", (s[7] / 2).toString())
+        if (s.size > 13) {
+            if (s[9] >= 0) StatRow("Pickups", "${s[9]}/${s[10]}")
+            StatRow("Kills", s[5].toString())
+            StatRow("Secrets found", "${s[6]}/${s[13]}")
+            if (s[11] >= 0) StatRow("Vessels broken", "${s[11]}/${s[12]}")
+        }
     }
 }
 

@@ -83,6 +83,7 @@ struct Level {
     uint32_t tiles = 0;
     std::vector<uint8_t> tile8;
     std::vector<uint16_t> tile16;
+    std::vector<uint32_t> tile32; // IV: BGRA
     std::array<uint8_t, 768> palette{};
     std::vector<uint16_t> meshData;
     std::vector<uint32_t> meshPointers;
@@ -90,6 +91,11 @@ struct Level {
     std::vector<uint16_t> frames;
     std::map<uint32_t, Moveable> moveables;
     std::vector<ObjectTexture> objectTextures;
+    struct SpriteTexture {
+        int tile, x, y, w, h;
+    };
+    std::vector<SpriteTexture> spriteTextures;
+    std::map<int32_t, int> spriteSequences; // object id -> first sprite texture
 };
 
 void readRooms(Reader& r, int game, Level& lv) {
@@ -152,7 +158,7 @@ void readRooms(Reader& r, int game, Level& lv) {
             room.flags = r.get<int16_t>();
         } else {
             r.skip(4);
-            r.skip(size_t(r.get<uint16_t>()) * 24);
+            r.skip(size_t(r.get<uint16_t>()) * (game == 4 ? 46 : 24));
             r.skip(size_t(r.get<uint16_t>()) * 20);
             r.skip(2);
             room.flags = r.get<int16_t>();
@@ -169,15 +175,177 @@ void readObjectTextures(Reader& r, Level& lv) {
         uint16_t attr = r.get<uint16_t>();
         t.transparent = attr != 0;
         t.tile = r.get<uint16_t>() & 0x7fff;
+        if (lv.game >= 4) r.skip(2); // flags
         for (int k = 0; k < 4; ++k) {
             uint8_t xc = r.get<uint8_t>(), xp = r.get<uint8_t>(), yc = r.get<uint8_t>(), yp = r.get<uint8_t>();
             t.uv[k][0] = (float(xp) + (xc >= 128 ? 1.0f : 0.0f)) / 256.0f;
             t.uv[k][1] = (float(yp) + (yc >= 128 ? 1.0f : 0.0f)) / 256.0f;
         }
+        if (lv.game >= 4) r.skip(16); // original size and position
     }
 }
 
+// IV and V: everything from the mesh data to the object textures, which both remasters keep in the TR4 layout.
+bool readModelsIV(Reader& r, Level& lv, std::string* error) {
+    uint32_t meshWords = r.get<uint32_t>();
+    lv.meshData.resize(meshWords);
+    if (const uint8_t* m = r.at(size_t(meshWords) * 2)) std::memcpy(lv.meshData.data(), m, size_t(meshWords) * 2);
+    uint32_t pointers = r.get<uint32_t>();
+    lv.meshPointers.resize(pointers);
+    if (const uint8_t* m = r.at(size_t(pointers) * 4)) std::memcpy(lv.meshPointers.data(), m, size_t(pointers) * 4);
+    r.skip(size_t(r.get<uint32_t>()) * 40); // animations
+    r.skip(size_t(r.get<uint32_t>()) * 6);
+    r.skip(size_t(r.get<uint32_t>()) * 8);
+    r.skip(size_t(r.get<uint32_t>()) * 2);
+    uint32_t trees = r.get<uint32_t>();
+    lv.meshTrees.resize(trees);
+    if (const uint8_t* m = r.at(size_t(trees) * 4)) std::memcpy(lv.meshTrees.data(), m, size_t(trees) * 4);
+    uint32_t frames = r.get<uint32_t>();
+    lv.frames.resize(frames);
+    if (const uint8_t* m = r.at(size_t(frames) * 2)) std::memcpy(lv.frames.data(), m, size_t(frames) * 2);
+    uint32_t moveables = r.get<uint32_t>();
+    for (uint32_t i = 0; i < moveables && r.ok; ++i) {
+        uint32_t id = r.get<uint32_t>();
+        Moveable mv;
+        mv.meshes = r.get<uint16_t>();
+        mv.start = r.get<uint16_t>();
+        mv.tree = r.get<uint32_t>();
+        mv.frame = r.get<uint32_t>();
+        r.skip(2);
+        lv.moveables[id] = mv;
+    }
+    r.skip(size_t(r.get<uint32_t>()) * 32); // static meshes
+    r.skip(3);                              // "SPR"
+    r.skip(size_t(r.get<uint32_t>()) * 16);
+    r.skip(size_t(r.get<uint32_t>()) * 8);
+    r.skip(size_t(r.get<uint32_t>()) * 16); // cameras
+    r.skip(size_t(r.get<uint32_t>()) * 40); // flyby cameras
+    r.skip(size_t(r.get<uint32_t>()) * 16); // sound sources
+    uint32_t boxes = r.get<uint32_t>();
+    r.skip(size_t(boxes) * 8);
+    r.skip(size_t(r.get<uint32_t>()) * 2);
+    r.skip(size_t(boxes) * 20);
+    r.skip(size_t(r.get<uint32_t>()) * 2); // animated textures
+    r.skip(1);
+    if (const uint8_t* tex = r.at(3); !tex || std::memcmp(tex, "TEX", 3) != 0) {
+        if (error) *error = "no TEX marker";
+        return false;
+    }
+    readObjectTextures(r, lv);
+    if (!r.ok || lv.objectTextures.empty()) {
+        if (error) *error = "level parse failed";
+        return false;
+    }
+    return true;
+}
+
+// IV (the remaster's "TRX4" files): the original TR4 layout without compression and without the 16-bit textures:
+// texture counts, the 32-bit textiles, two misc textiles (font, sky), then the level data.
+bool parseLevelIV(const std::vector<uint8_t>& d, Level& lv, std::string* error) {
+    Reader r{d};
+    lv.game = 4;
+    if (r.get<uint32_t>() != 0x34585254) { // "TRX4"
+        if (error) *error = "not a TRX4 level";
+        return false;
+    }
+    uint16_t counts[3] = {r.get<uint16_t>(), r.get<uint16_t>(), r.get<uint16_t>()};
+    uint32_t bytes = r.get<uint32_t>();
+    lv.tiles = uint32_t(counts[0]) + counts[1] + counts[2];
+    if (lv.tiles == 0 || lv.tiles > 128 || bytes != lv.tiles * 262144u) {
+        if (error) *error = "bad texture block";
+        return false;
+    }
+    if (const uint8_t* t = r.at(bytes)) {
+        lv.tile32.resize(size_t(lv.tiles) * 65536);
+        std::memcpy(lv.tile32.data(), t, bytes);
+    }
+    r.skip(2 * 262144);
+    // Rooms: TR3's layout with 46-byte lights; readRooms reads the 16-bit count first.
+    readRooms(r, 4, lv);
+    uint32_t fdWords = r.get<uint32_t>();
+    lv.floorData.resize(fdWords);
+    if (const uint8_t* fdp = r.at(size_t(fdWords) * 2)) std::memcpy(lv.floorData.data(), fdp, size_t(fdWords) * 2);
+    return readModelsIV(r, lv, error);
+}
+
+
+// V (the remaster's "TRX5" files): the TRX4 header and textures, but rooms without geometry in a layout of their own.
+// The models start at the mesh data, found as the offset whose section counts lead exactly to the moveables, which are
+// found back from the "SPR" marker through the static meshes.
+bool parseLevelV(const std::vector<uint8_t>& d, Level& lv, std::string* error) {
+    Reader r{d};
+    lv.game = 5;
+    if (r.get<uint32_t>() != 0x35585254) { // "TRX5"
+        if (error) *error = "not a TRX5 level";
+        return false;
+    }
+    uint16_t counts[3] = {r.get<uint16_t>(), r.get<uint16_t>(), r.get<uint16_t>()};
+    uint32_t bytes = r.get<uint32_t>();
+    lv.tiles = uint32_t(counts[0]) + counts[1] + counts[2];
+    if (lv.tiles == 0 || lv.tiles > 128 || bytes != lv.tiles * 262144u) {
+        if (error) *error = "bad texture block";
+        return false;
+    }
+    if (const uint8_t* t = r.at(bytes)) {
+        lv.tile32.resize(size_t(lv.tiles) * 65536);
+        std::memcpy(lv.tile32.data(), t, bytes);
+    }
+    const size_t roomsStart = r.p;
+    auto u32 = [&](size_t o) -> uint64_t {
+        if (o + 4 > d.size()) return ~0ull;
+        uint32_t v;
+        std::memcpy(&v, d.data() + o, 4);
+        return v;
+    };
+    // The moveables: the last "SPR" whose statics and moveables (ascending ids) fit in front of it.
+    size_t moveables = 0;
+    for (size_t spr = d.size() - 3; spr > roomsStart && !moveables; --spr) {
+        if (std::memcmp(d.data() + spr, "SPR", 3) != 0) continue;
+        for (uint64_t s = 0; s < 4096 && !moveables && 4 + 32 * s <= spr; ++s) {
+            size_t so = spr - 4 - 32 * s;
+            if (u32(so) != s) continue;
+            for (uint64_t m = 1; m < 4096 && 4 + 18 * m <= so; ++m) {
+                size_t mo = so - 4 - 18 * m;
+                if (mo < roomsStart || u32(mo) != m) continue;
+                bool ascending = true;
+                for (uint64_t i = 1; i < m && ascending; ++i) ascending = u32(mo + 4 + 18 * i) > u32(mo + 4 + 18 * (i - 1));
+                if (ascending) {
+                    moveables = mo;
+                    break;
+                }
+            }
+        }
+    }
+    if (!moveables) {
+        if (error) *error = "TRX5: no moveables";
+        return false;
+    }
+    static constexpr int kSizes[8] = {2, 4, 40, 6, 8, 2, 4, 2}; // mesh words, pointers, anims, states, ... frames
+    for (size_t o = roomsStart; o + 4 <= moveables; o += 2) {
+        size_t a = o;
+        bool fits = true;
+        uint64_t meshWords = u32(o), pointers = 0;
+        for (int k = 0; k < 8 && fits; ++k) {
+            uint64_t n = u32(a);
+            if (k == 1) pointers = n;
+            a += 4 + n * uint64_t(kSizes[k]);
+            fits = n < (1u << 24) && a <= moveables;
+        }
+        if (!fits || a != moveables || meshWords == 0 || pointers == 0) continue;
+        size_t pp = o + 4 + meshWords * 2 + 4;
+        bool valid = true;
+        for (uint64_t i = 0; i < pointers && valid; ++i) valid = u32(pp + 4 * i) < meshWords * 2;
+        if (!valid) continue;
+        r.p = o;
+        return readModelsIV(r, lv, error);
+    }
+    if (error) *error = "TRX5: no mesh data";
+    return false;
+}
+
 bool parseLevel(const std::vector<uint8_t>& d, int game, Level& lv, std::string* error) {
+    if (game == 4) return parseLevelIV(d, lv, error);
+    if (game == 5) return parseLevelV(d, lv, error);
     Reader r{d};
     lv.game = game;
     uint32_t version = r.get<uint32_t>();
@@ -238,8 +406,24 @@ bool parseLevel(const std::vector<uint8_t>& d, int game, Level& lv, std::string*
     }
     r.skip(size_t(r.get<uint32_t>()) * 32);
     if (game <= 2) readObjectTextures(r, lv);
-    r.skip(size_t(r.get<uint32_t>()) * 16);
-    r.skip(size_t(r.get<uint32_t>()) * 8);
+    uint32_t spriteTex = r.get<uint32_t>();
+    for (uint32_t i = 0; i < spriteTex && r.ok; ++i) {
+        Level::SpriteTexture t{};
+        t.tile = r.get<uint16_t>() & 0x7fff;
+        t.x = r.get<uint8_t>();
+        t.y = r.get<uint8_t>();
+        t.w = (r.get<uint16_t>() + 1) / 256;
+        t.h = (r.get<uint16_t>() + 1) / 256;
+        r.skip(8);
+        lv.spriteTextures.push_back(t);
+    }
+    uint32_t spriteSeq = r.get<uint32_t>();
+    for (uint32_t i = 0; i < spriteSeq && r.ok; ++i) {
+        int32_t id = r.get<int32_t>();
+        r.skip(2);
+        int16_t offset = r.get<int16_t>();
+        lv.spriteSequences[id] = offset;
+    }
     r.skip(size_t(r.get<uint32_t>()) * 16);
     r.skip(size_t(r.get<uint32_t>()) * 16);
     uint32_t boxes = r.get<uint32_t>();
@@ -311,7 +495,8 @@ void addMesh(const Level& lv, uint32_t meshIndex, const Mat& mat, std::vector<Fa
         w += 3;
         float o[3];
         mat.apply(v, o);
-        verts[size_t(i)] = {o[0], -o[1], o[2]};
+        // I-III: turned for the I-III views; IV keeps the game's frame, as its remastered (TRM) models have.
+        verts[size_t(i)] = lv.game >= 4 ? std::array<float, 3>{o[0], o[1], o[2]} : std::array<float, 3>{o[0], -o[1], o[2]};
     }
     int nn = int16_t(word(w++));
     w += nn > 0 ? size_t(nn) * 3 : size_t(-nn);
@@ -346,14 +531,16 @@ void addMesh(const Level& lv, uint32_t meshIndex, const Mat& mat, std::vector<Fa
             faces.push_back(f);
         }
     };
-    for (int pass = 0; pass < 4; ++pass) {
+    // IV: textured quads and triangles only, each with an effects word.
+    const int passes = lv.game >= 4 ? 2 : 4, extra = lv.game >= 4 ? 1 : 0;
+    for (int pass = 0; pass < passes; ++pass) {
         int count = pass % 2 == 0 ? 4 : 3;
         int n = int16_t(word(w++));
         if (n < 0 || n > 8192) return;
         for (int i = 0; i < n; ++i) {
             uint16_t idx[4] = {word(w), word(w + 1), word(w + 2), count == 4 ? word(w + 3) : uint16_t(0)};
             uint16_t tex = word(w + size_t(count));
-            w += size_t(count) + 1;
+            w += size_t(count) + 1 + size_t(extra);
             emit(idx, count, tex, pass < 2);
         }
     }
@@ -362,7 +549,17 @@ void addMesh(const Level& lv, uint32_t meshIndex, const Mat& mat, std::vector<Fa
 std::vector<uint8_t> tileRgba(const Level& lv, int tile) {
     std::vector<uint8_t> out(256 * 256 * 4, 0);
     if (tile < 0 || uint32_t(tile) >= lv.tiles) return out;
-    if (!lv.tile16.empty()) {
+    if (!lv.tile32.empty()) {
+        const uint32_t* src = lv.tile32.data() + size_t(tile) * 65536;
+        for (size_t i = 0; i < 65536; ++i) {
+            uint32_t c = src[i];
+            out[i * 4] = uint8_t(c >> 16);
+            out[i * 4 + 1] = uint8_t(c >> 8);
+            out[i * 4 + 2] = uint8_t(c);
+            out[i * 4 + 3] = uint8_t(c >> 24);
+        }
+    } else if (!lv.tile16.empty()) {
+
         const uint16_t* src = lv.tile16.data() + size_t(tile) * 65536;
         for (size_t i = 0; i < 65536; ++i) {
             uint16_t c = src[i];
@@ -400,6 +597,26 @@ std::shared_ptr<Level> level(const std::string& path, int game, std::string* err
 
 }
 
+bool objectFrameRotation(const std::string& levelPath, int game, uint32_t objectId, float out[3]) {
+    out[0] = out[1] = out[2] = 0;
+    std::shared_ptr<Level> lv = level(levelPath, game, nullptr);
+    if (!lv) return false;
+    auto it = lv->moveables.find(objectId);
+    if (it == lv->moveables.end()) return false;
+    size_t f = it->second.frame / 2 + 9;
+    if (f + 1 >= lv->frames.size()) return false;
+    uint16_t a = lv->frames[f], b = lv->frames[f + 1];
+    int axis = (a & 0xc000) >> 14;
+    if (axis == 0) {
+        out[0] = float((a & 0x3ff0) >> 4) * kAngle;
+        out[1] = float(((a & 0xf) << 6) | ((b & 0xfc00) >> 10)) * kAngle;
+        out[2] = float(b & 0x3ff) * kAngle;
+    } else {
+        out[axis - 1] = float(a & 0xfff) * (kAngle / 4);
+    }
+    return true;
+}
+
 bool loadClassicModel(const std::string& levelPath, int game, uint32_t objectId, TrmModel& out, std::string* error) {
     std::shared_ptr<Level> lv = level(levelPath, game, error);
     if (!lv) return false;
@@ -424,7 +641,8 @@ bool loadClassicModel(const std::string& levelPath, int game, uint32_t objectId,
             rp += 2;
         } else {
             r[0] = r[1] = r[2] = 0;
-            r[axis - 1] = float(a & 0x3ff) * kAngle;
+            // IV: single-axis angles have 12 bits.
+            r[axis - 1] = game >= 4 ? float(a & 0xfff) * (kAngle / 4) : float(a & 0x3ff) * kAngle;
             rp += 1;
         }
     };
@@ -491,8 +709,10 @@ bool loadClassicModel(const std::string& levelPath, int game, uint32_t objectId,
                 TrmVertex v{};
                 std::memcpy(v.pos, fc->pos[k], sizeof v.pos);
                 std::memcpy(v.normal, n, sizeof v.normal);
-                v.pos[0] = -v.pos[0];
-                v.normal[0] = -v.normal[0];
+                if (game < 4) {
+                    v.pos[0] = -v.pos[0];
+                    v.normal[0] = -v.normal[0];
+                }
                 std::memcpy(v.uv, fc->uv[k], sizeof v.uv);
                 for (int c = 0; c < 3; ++c) {
                     mn[c] = std::min(mn[c], v.pos[c]);
@@ -712,15 +932,9 @@ uint32_t shade(uint32_t c, float k, bool water) {
 }
 
 
-struct MapPalette {
-    uint32_t current, other, water, edge;
-};
-
 MapPalette mapPalette(int game) {
     switch (game) {
-    case 2: return {0xffcdd3b0, 0xff7f8b6a, 0xff4b8f9c, 0xff122016};
-    case 3: return {0xffe0c2a0, 0xff8f715a, 0xff4d8a92, 0xff2a140a};
-    default: return {0xffd8c398, 0xff8a7a5c, 0xff4f8796, 0xff28190c};
+    default: return {0xffb8975f, 0xff9b7f52, 0xff4f8796, 0xff2b1b0d}; // one sepia ink palette for all three games
     }
 }
 
@@ -788,6 +1002,83 @@ void stylizeMap(LevelMapImage& out, const std::vector<int>& comp, const std::vec
         }
 }
 
+// Top-down map in the style of an explorer's sheet: aged paper, ink outlines, contour lines on every step,
+// shaded cliffs, hatching where another floor lies above (diagonal) or below (dots), and a faint sector grid.
+void inkMap(LevelMapImage& out, const std::vector<int>& comp, const std::vector<uint8_t>& cur, const std::vector<int>& hgt,
+            const std::vector<uint8_t>& flags, const MapPalette& pal, int tile) {
+    int w = out.width, h = out.height;
+    auto idx = [&](int x, int y) { return size_t(y) * size_t(w) + size_t(x); };
+    auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && comp[idx(x, y)] >= 0; };
+    std::vector<uint32_t> src = out.rgba;
+    const uint32_t ink = pal.edge;
+    int shadow = std::max(2, tile / 4);
+    int cliffW = std::max(3, tile / 2);
+    float fine = 3.0f / float(tile), coarse = 0.6f / float(tile);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            size_t i = idx(x, y);
+            float n = 0.65f * valueNoise(float(x) * fine, float(y) * fine) + 0.35f * valueNoise(float(x) * coarse + 17.0f, float(y) * coarse);
+            float grain = hashNoise(x * 7, y * 13);
+            if (comp[i] < 0) {
+                // Outside the floors the parchment drawn by the app shows through; only a faint ink bleed remains.
+                out.rgba[i] = 0;
+                for (int d = 1; d <= shadow; ++d)
+                    if (inside(x - d, y - d)) {
+                        out.rgba[i] = uint32_t(60 * (shadow + 1 - d) / shadow) << 24 | (ink & 0xffffff);
+                        break;
+                    }
+                continue;
+            }
+            int hh = hgt[i];
+            uint32_t col = scaleRgb(src[i], 0.88f + 0.2f * n + 0.06f * (grain - 0.5f));
+            // Cliff shading: darken towards a neighbouring floor that is clearly higher (light from the top left).
+            float shade = 0;
+            const int dirs[4][2] = {{-1, 0}, {0, -1}, {1, 0}, {0, 1}};
+            for (int k = 0; k < 4; ++k)
+                for (int d = 1; d <= cliffW; ++d) {
+                    int nx = x + dirs[k][0] * d, ny = y + dirs[k][1] * d;
+                    if (!inside(nx, ny)) break;
+                    int diff = hh - hgt[idx(nx, ny)];
+                    if (diff >= 512) {
+                        float strength = std::clamp(float(diff) / 2048.0f, 0.3f, 1.0f) * (k < 2 ? 0.45f : 0.25f);
+                        shade = std::max(shade, strength * float(cliffW + 1 - d) / float(cliffW));
+                        break;
+                    }
+                }
+            if (shade > 0) col = mixRgb(col, 0xff000000, shade);
+            uint8_t f = flags[i];
+            if ((f & 1) && ((x + y) % 5) == 0) col = mixRgb(col, ink, 0.5f);            // floor overhead
+            if ((f & 2) && (x % 4) == 0 && (y % 4) == 0) col = mixRgb(col, ink, 0.45f);  // floor underneath
+            if (f & 4) col = mixRgb(col, ink, 0.12f);
+            // Edges: walls in solid ink, steps as contour lines whose weight grows with the height difference.
+            float edge = 0;
+            for (auto& dd : dirs) {
+                int nx = x + dd[0], ny = y + dd[1];
+                if (!inside(nx, ny)) {
+                    edge = std::max(edge, cur[i] ? 1.0f : 0.75f);
+                    continue;
+                }
+                int diff = std::abs(hh - hgt[idx(nx, ny)]);
+                if (diff >= 768) edge = std::max(edge, 0.85f);
+                else if (diff >= 256) edge = std::max(edge, 0.45f);
+            }
+            if (edge == 0 && cur[i]) {
+                // Second ink pixel for the outline of Lara's floor, so it stands out from the rest.
+                for (auto& dd : dirs)
+                    if (!inside(x + 2 * dd[0], y + 2 * dd[1])) edge = std::max(edge, 0.55f);
+            }
+            if (edge > 0) col = mixRgb(col, ink, edge);
+            // Lara's floor is drawn nearly opaque; floors elsewhere fade into the parchment.
+            uint32_t alpha = cur[i] ? 0xf2 : (edge > 0 ? 0xc0 : 0x9a);
+            out.rgba[i] = (alpha << 24) | (col & 0xffffff);
+        }
+}
+
+namespace {
+bool renderGrid(const std::shared_ptr<LevelGrid>& grid, const std::shared_ptr<Level>& lv, int game, int lx, int ly, int lz, bool iso,
+                LevelMapImage& out);
+}
+
 bool renderLevelMap(const std::string& levelPath, int game, int lx, int ly, int lz, bool iso, LevelMapImage& out) {
     std::shared_ptr<LevelGrid> grid;
     std::shared_ptr<Level> lv;
@@ -803,6 +1094,54 @@ bool renderLevelMap(const std::string& levelPath, int game, int lx, int ly, int 
         grid = gGrid;
         lv = gGridLevel;
     }
+    return renderGrid(grid, lv, game, lx, ly, lz, iso, out);
+}
+
+bool renderRoomsMap(const std::string& key, const std::function<std::vector<LiveRoom>()>& rooms, const std::string& levelPath, int game,
+                    int lx, int ly, int lz, bool iso, LevelMapImage& out) {
+    std::shared_ptr<LevelGrid> grid;
+    std::shared_ptr<Level> lv;
+    {
+        std::lock_guard g(gGridMu);
+        if (gGridPath != key || !gGrid) {
+            // The level file gives each room's faces (floor textures); without it every floor gets the plain colour.
+            std::shared_ptr<Level> file = levelPath.empty() ? nullptr : level(levelPath, game, nullptr);
+            auto level = file ? std::make_shared<Level>(*file) : std::make_shared<Level>();
+            level->game = game;
+            level->rooms.clear();
+            for (const LiveRoom& r : rooms()) {
+                LevelRoom lr;
+                if (file && size_t(r.index) < file->rooms.size() && file->rooms[size_t(r.index)].xs == r.xs &&
+                    file->rooms[size_t(r.index)].zs == r.zs) {
+                    const LevelRoom& fr = file->rooms[size_t(r.index)];
+                    lr.vx = fr.vx;
+                    lr.vy = fr.vy;
+                    lr.vz = fr.vz;
+                    lr.faces = fr.faces;
+                }
+                lr.x = r.x;
+                lr.z = r.z;
+                lr.xs = r.xs;
+                lr.zs = r.zs;
+                lr.flags = r.flags;
+                lr.floor = r.floor;
+                lr.below = r.below;
+                level->rooms.push_back(std::move(lr));
+            }
+            gGridLevel = level;
+            gGrid = buildGrid(*level);
+            gGridPath = key;
+        }
+        grid = gGrid;
+        lv = gGridLevel;
+    }
+    return renderGrid(grid, lv, game, lx, ly, lz, iso, out);
+}
+
+namespace {
+
+bool renderGrid(const std::shared_ptr<LevelGrid>& grid, const std::shared_ptr<Level>& lv, int game, int lx, int ly, int lz, bool iso,
+                LevelMapImage& out) {
     LevelGrid& g = *grid;
     if (g.cells.empty()) return false;
     constexpr int kClimb = 768, kAbove = 1536, kBelow = 6144, kDrop = 2048, kStep = 1024;
@@ -925,6 +1264,9 @@ bool renderLevelMap(const std::string& levelPath, int game, int lx, int ly, int 
     const MapPalette pal = mapPalette(game);
     std::vector<int> compBuf(iso ? 0 : size_t(w) * size_t(h), -1);
     std::vector<uint8_t> curBuf(iso ? 0 : size_t(w) * size_t(h), 0);
+    // Top-down extras per pixel: floor height, and flags (1 = another floor above, 2 = below, 4 = sector grid line).
+    std::vector<int> hBuf(iso ? 0 : size_t(w) * size_t(h), 0);
+    std::vector<uint8_t> flagBuf(iso ? 0 : size_t(w) * size_t(h), 0);
     for (auto& v : vis) {
         float k = brightness(v);
         bool water = v.f->water;
@@ -933,21 +1275,34 @@ bool renderLevelMap(const std::string& levelPath, int game, int lx, int ly, int 
             int t = int(std::ceil(tile));
             const Component& comp = g.comps[size_t(std::max(0, v.f->comp))];
             bool current = v.f->comp == laraComp;
-            int dy = comp.mean() - ly;
-            uint32_t fill;
-            if (current) fill = water ? pal.water : pal.current;
-            else {
-                float tt = std::clamp(std::fabs(float(dy)) / 4096.0f, 0.0f, 1.0f);
-                float f = dy > 0 ? 0.78f - 0.28f * tt : 0.98f - 0.2f * tt;
-                fill = scaleRgb(water ? pal.water : pal.other, water ? f * 0.8f : f);
-            }
+            // Elevation tint: floors above Lara get lighter, floors below darker, so levels read at a glance.
+            int dy = v.f->h - ly;
+            uint32_t fill = current ? (water ? pal.water : pal.current) : (water ? pal.water : pal.other);
+            if (!current) fill = scaleRgb(fill, water ? 0.8f : 0.92f);
+            float up = std::clamp(-float(dy) / 3072.0f, 0.0f, 1.0f), down = std::clamp(float(dy) / 4096.0f, 0.0f, 1.0f);
+            fill = mixRgb(fill, 0xffffffff, 0.30f * up);
+            fill = mixRgb(fill, 0xff000000, 0.42f * down);
+            (void)comp;
+            uint8_t flags = 0;
+            if (auto it = g.cells.find(cellKey(v.cx, v.cz)); it != g.cells.end())
+                for (const auto& o : it->second) {
+                    if (o.h < v.f->h - 1024) flags |= 1;
+                    if (o.h > v.f->h + 1024) flags |= 2;
+                }
             for (int yy = 0; yy < t; ++yy)
                 for (int xx = 0; xx < t; ++xx) {
                     int px = x0 + xx, py = y0 + yy;
                     if (px < 0 || py < 0 || px >= w || py >= h) continue;
-                    put(px, py, fill);
-                    compBuf[size_t(py) * size_t(w) + size_t(px)] = v.f->comp;
-                    curBuf[size_t(py) * size_t(w) + size_t(px)] = current;
+                    // The floor's own texture, toned to sepia ink on parchment and tinted by elevation.
+                    uint32_t tex = sample(g, *lv, *v.f, (float(xx) + 0.5f) / float(t), (float(yy) + 0.5f) / float(t));
+                    float lum = (0.3f * float((tex >> 16) & 0xff) + 0.59f * float((tex >> 8) & 0xff) + 0.11f * float(tex & 0xff)) / 255.0f;
+                    uint32_t sepia = mixRgb(0xff3e2c18, 0xffc8a46c, std::clamp(lum * 1.25f, 0.0f, 1.0f));
+                    put(px, py, mixRgb(fill, sepia, water ? 0.35f : 0.62f));
+                    size_t idx = size_t(py) * size_t(w) + size_t(px);
+                    compBuf[idx] = v.f->comp;
+                    curBuf[idx] = current;
+                    hBuf[idx] = v.f->h;
+                    flagBuf[idx] = uint8_t(flags | ((xx == 0 || yy == 0) ? 4 : 0));
                 }
             continue;
         }
@@ -997,8 +1352,10 @@ bool renderLevelMap(const std::string& levelPath, int game, int lx, int ly, int 
             if (!open(v.cx - 1, v.cz)) line(wx, wy, nx, ny);
         }
     }
-    if (!iso) stylizeMap(out, compBuf, curBuf, pal, std::max(2, int(tile)));
+    if (!iso) inkMap(out, compBuf, curBuf, hBuf, flagBuf, pal, std::max(2, int(tile)));
     return true;
+}
+
 }
 
 
@@ -1039,6 +1396,31 @@ std::vector<LevelSecret> levelSecrets(const std::string& levelPath, int game) {
     for (const auto& s : out)
         if (unique.empty() || unique.back().index != s.index) unique.push_back(s);
     return unique;
+}
+
+}
+
+
+namespace thor {
+
+bool levelSprite(const std::string& levelPath, int game, int objectId, std::vector<uint32_t>& argb, int& w, int& h) {
+    std::string err;
+    std::shared_ptr<Level> lv = level(levelPath, game, &err);
+    if (!lv) return false;
+    auto it = lv->spriteSequences.find(objectId);
+    if (it == lv->spriteSequences.end() || it->second < 0 || size_t(it->second) >= lv->spriteTextures.size()) return false;
+    const Level::SpriteTexture& t = lv->spriteTextures[size_t(it->second)];
+    if (t.w <= 0 || t.h <= 0 || t.x + t.w > 256 || t.y + t.h > 256) return false;
+    std::vector<uint8_t> tile = tileRgba(*lv, t.tile);
+    w = t.w;
+    h = t.h;
+    argb.assign(size_t(w) * size_t(h), 0);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const uint8_t* px = &tile[(size_t(t.y + y) * 256 + size_t(t.x + x)) * 4];
+            argb[size_t(y) * size_t(w) + size_t(x)] = (uint32_t(px[3]) << 24) | (uint32_t(px[0]) << 16) | (uint32_t(px[1]) << 8) | px[2];
+        }
+    return true;
 }
 
 }

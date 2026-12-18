@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,23 +87,34 @@ class CompanionPresentation(val host: ComponentActivity, display: android.view.D
 
 @Composable
 fun CompanionScreen(host: android.app.Activity, presentation: CompanionPresentation) {
-    // IV-VI: the game panels (inventory, map, saves, stats) need per-game memory research and are not wired up yet.
-    val tabs = if (AppState.achievementsTab) listOf("Trophies", "Options") else listOf("Options")
+    // IV-VI: only the game panels in GAME_TABS are wired up; the others need per-game memory research first.
+    val tabs = GAME_TABS.filter { it !in AppState.hiddenTabs } + (if (AppState.achievementsTab) listOf("Trophies") else emptyList()) + "Options"
     var tab by remember { mutableStateOf(tabs.first()) }
-    LaunchedEffect(AppState.achievementsTab) { if (tab !in tabs) tab = tabs.first() }
+    LaunchedEffect(tabs) { if (tab !in tabs) tab = tabs.first() }
     LaunchedEffect(AppState.optionsOpen) {
         tab = if (AppState.optionsOpen) "Options" else if (tab == "Options") tabs.first() else tab
     }
     LaunchedEffect(AppState.inGame) { presentation.updateFocusable() }
+    LaunchedEffect(Unit) { dev.thorraider.tr456.ui.InventoryState.poll() }
+    LaunchedEffect(Unit) { dev.thorraider.tr456.ui.MapState.poll() }
+    LaunchedEffect(Unit) { dev.thorraider.tr456.ui.MapState.renderLoop() }
+    // Without the lower screen the game's photo menu shows on the upper screen again.
+    DisposableEffect(Unit) { onDispose { if (AppState.inGame) NativeBridge.setPhotoMenuHidden(false) } }
     LaunchedEffect(Unit) {
         while (true) {
             ThemeState.runningGame = if (AppState.inGame) NativeBridge.currentGame().let { if (it in 4..6) it - 3 else 0 } else 0
+            if (AppState.inGame) {
+                NativeBridge.setGameHudHidden(AppState.gameHudHidden)
+                // The game's photo menu moves to the Photo tab; with the tab switched off it stays on the upper screen.
+                NativeBridge.setPhotoMenuHidden("Photo" !in AppState.hiddenTabs)
+            }
             delay(500)
         }
     }
     Box(Modifier.fillMaxSize()) {
         GameBackdrop()
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            HudStrip()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 tabs.forEach { t ->
                     Column(
@@ -114,13 +126,13 @@ fun CompanionScreen(host: android.app.Activity, presentation: CompanionPresentat
                     }
                 }
             }
-            if (AppState.inGame) dev.thorraider.tr456.ui.StatusStrip()
             BronzePanel(Modifier.fillMaxWidth().weight(1f)) {
                 if (tab == "Map") dev.thorraider.tr456.ui.MapPanel(Modifier.fillMaxSize()) else Box(Modifier.verticalScroll(rememberScrollState())) {
                     when (tab) {
                         "Options" -> OptionsPanel(host)
                         "Inventory" -> dev.thorraider.tr456.ui.InventoryPanel()
                         "Stats" -> dev.thorraider.tr456.ui.StatsPanel()
+                        "Photo" -> dev.thorraider.tr456.ui.PhotoPanel()
                         "Saves" -> dev.thorraider.tr456.ui.SavesPanel()
                         "Trophies" -> dev.thorraider.tr456.ui.AchievementsPanel()
                         else -> GameText("Coming soon", height = 16.dp, fallback = Classic.body)

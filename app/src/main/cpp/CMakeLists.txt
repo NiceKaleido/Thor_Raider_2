@@ -15,7 +15,9 @@ add_library(thorraider SHARED
     game_font.cpp
     game_state.cpp
     trm_model.cpp
-    classic_model.cpp)
+    classic_model.cpp
+    aod_model.cpp
+    aod_map.cpp)
 target_include_directories(thorraider PRIVATE ${bcdec_SOURCE_DIR})
 target_link_libraries(thorraider PRIVATE xrt android log EGL GLESv3 aaudio dl)
 target_link_options(thorraider PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)

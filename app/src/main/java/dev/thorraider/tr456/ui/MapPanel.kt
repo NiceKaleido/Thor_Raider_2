@@ -35,6 +35,8 @@ import androidx.compose.ui.composed
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -84,7 +86,7 @@ class RoomGeometry(val x: Int, val y: Int, val z: Int, val xs: Int, val zs: Int,
     }
 }
 
-class MapItem(val kind: Int, val x: Int, val y: Int, val z: Int, val state: Int)
+class MapItem(val kind: Int, val objectId: Int, val x: Int, val y: Int, val z: Int, val state: Int)
 
 data class CacheKey(val map: LevelMap, val region: Int, val band: Int, val iso: Boolean)
 
@@ -304,6 +306,28 @@ class MapImage(val image: androidx.compose.ui.graphics.ImageBitmap, val originX:
 
 class MapSecret(val cx: Int, val cz: Int, val h: Int, val index: Int)
 
+/** I-III level files (.PHD / .TR2), which the native level readers understand. */
+fun isClassicLevel(level: String) = level.endsWith(".PHD", ignoreCase = true) || level.endsWith(".TR2", ignoreCase = true)
+
+/** In-game sprites of pickups (TR1-3 draw pickups as sprites), loaded from the level file once per object. */
+object MapSprites {
+    private val cache = androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.graphics.ImageBitmap?>()
+    private val loading = mutableSetOf<String>()
+
+    fun get(game: Int, level: String, objectId: Int): androidx.compose.ui.graphics.ImageBitmap? {
+        val key = "$game:$level:$objectId"
+        if (cache.containsKey(key)) return cache[key]
+        if (!isClassicLevel(level) || !loading.add(key)) return null
+        Thread {
+            cache[key] = runCatching {
+                val v = NativeBridge.levelSprite(GameFonts.installDir, game, level, objectId) ?: return@runCatching null
+                android.graphics.Bitmap.createBitmap(v, 2, v[0], v[0], v[1], android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+            }.getOrNull()
+        }.start()
+        return null
+    }
+}
+
 object MapState {
     var floorOffset by mutableIntStateOf(0)
     var secrets by mutableStateOf<List<MapSecret>>(emptyList())
@@ -320,8 +344,10 @@ object MapState {
             val l = lara
             val level = InventoryState.levelFile
             val game = ThemeState.runningGame
-            if (l != null && level.isNotEmpty() && game in 1..3) {
-                if (secretsFor != "$game:$level") {
+            // IV and V: the map image is drawn from the rooms the game holds, VI from the floors of its loaded map file
+            // (native side); secret markers come from I-III level files only.
+            if (l != null && (isClassicLevel(level) || game in 1..3)) {
+                if (isClassicLevel(level) && secretsFor != "$game:$level") {
                     secretsFor = "$game:$level"
                     val v = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                         runCatching { NativeBridge.levelSecrets(GameFonts.installDir, game, level) }.getOrNull() ?: IntArray(0)
@@ -363,7 +389,7 @@ object MapState {
 
     private fun loadItems() {
         val v = runCatching { NativeBridge.mapItems() }.getOrNull() ?: return
-        items = (0 until v.size / 7).map { i -> MapItem(v[i * 7], v[i * 7 + 2], v[i * 7 + 3], v[i * 7 + 4], v[i * 7 + 5]) }
+        items = (0 until v.size / 7).map { i -> MapItem(v[i * 7], v[i * 7 + 1], v[i * 7 + 2], v[i * 7 + 3], v[i * 7 + 4], v[i * 7 + 5]) }
     }
 
     suspend fun poll() {
@@ -467,16 +493,34 @@ fun MapPanel(modifier: Modifier = Modifier) {
                 val r = (cell * 0.38f).coerceAtLeast(5f)
                 drawStar(p, r, PICKUP, found)
             }
+            val game = ThemeState.runningGame
+            val levelFile = InventoryState.levelFile
             for (it in items) {
                 if (abs(it.y - viewY) > SAME_LAYER * 2) continue
                 if (it.kind == 7 && !near(it.x / SECTOR.toFloat(), it.z / SECTOR.toFloat(), it.y)) continue
                 val p = project(it.x / SECTOR.toFloat(), it.z / SECTOR.toFloat(), it.y)
                 val r = ((if (iso) ISO_TILE * zoom else cell) * 0.32f).coerceAtLeast(4f)
+                // Pickups appear as their in-game sprite on a soft glow, like an object catching the light.
+                val sprite = if (it.kind >= 5) MapSprites.get(game, levelFile, it.objectId) else null
+                if (sprite != null) {
+                    val size = (r * 3.4f).coerceAtLeast(30f)
+                    drawCircle(Brush.radialGradient(listOf(PICKUP.copy(alpha = 0.7f), PICKUP.copy(alpha = 0.25f), Color.Transparent), center = p, radius = size * 0.8f), size * 0.8f, p)
+                    drawCircle(INK.copy(alpha = 0.55f), size * 0.56f, p, style = Stroke(1.5f))
+                    val sw = size * sprite.width / maxOf(sprite.width, sprite.height)
+                    val sh = size * sprite.height / maxOf(sprite.width, sprite.height)
+                    drawImage(
+                        sprite,
+                        dstOffset = androidx.compose.ui.unit.IntOffset((p.x - sw / 2).toInt(), (p.y - sh / 2).toInt()),
+                        dstSize = androidx.compose.ui.unit.IntSize(sw.toInt().coerceAtLeast(1), sh.toInt().coerceAtLeast(1)),
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+                    )
+                    continue
+                }
                 when (it.kind) {
-                    1 -> drawDoor(p, r, if (it.state == 0) DOOR_CLOSED else DOOR_OPEN)
-                    2 -> drawBadge(p, r, INTERACT)
-                    3 -> drawDiamond(p, r, INTERACT)
-                    4 -> drawRect(INTERACT, topLeft = p - Offset(r * 0.7f, r * 0.7f), size = Size(r * 1.4f, r * 1.4f))
+                    1 -> drawDoor(p, r * 1.25f, open = it.state != 0)
+                    2 -> drawBadge(p, r * 1.25f, INTERACT)
+                    3 -> drawDiamond(p, r * 1.25f, INTERACT)
+                    4 -> drawSwitch(p, r * 1.25f, INTERACT)
                     5 -> drawPickup(p, r * 0.7f, PICKUP)
                     6 -> drawPickup(p, r * 0.85f, PICKUP)
                     7 -> drawStar(p, r * 1.15f, PICKUP, false)
@@ -489,32 +533,29 @@ fun MapPanel(modifier: Modifier = Modifier) {
             val dz = cos(yaw)
             val raw = if (iso) Offset(dx - dz, (dx + dz) / 2) else Offset(dx, -dz)
             val len = kotlin.math.sqrt(raw.x * raw.x + raw.y * raw.y).coerceAtLeast(0.001f)
-            val dir = raw / len
-            val side = Offset(-dir.y, dir.x)
-            val s = ((if (iso) ISO_TILE * zoom else cell) * 0.9f).coerceAtLeast(9f)
-            val tip = p + dir * s
-            val path = Path().apply {
-                moveTo(tip.x, tip.y)
-                val l = p - dir * (s * 0.5f) + side * (s * 0.55f)
-                val rgt = p - dir * (s * 0.5f) - side * (s * 0.55f)
-                lineTo(l.x, l.y)
-                lineTo(rgt.x, rgt.y)
-                close()
-            }
-            drawPath(path, marker)
-            drawPath(path, Color.Black, style = Stroke(width = 2f))
+            val s = ((if (iso) ISO_TILE * zoom else cell) * 0.9f).coerceAtLeast(11f)
+            drawLaraMarker(p, raw / len, s, marker)
         }
-        FlowRow(
-            Modifier.align(Alignment.TopStart).padding(4.dp).mapPlate().padding(horizontal = 8.dp, vertical = 4.dp),
+        // VI's map has no doors, locks, switches or pickups on it, so it needs no legend.
+        if (ThemeState.runningGame != 3) FlowRow(
+            // A dark ink chip, so the game's golden letters stay crisp on the parchment.
+            Modifier.align(Alignment.TopStart).padding(10.dp)
+                .background(ThemeState.palette.stoneDark.copy(alpha = 0.85f), plateShape)
+                .border(BorderStroke(1.dp, ThemeState.palette.accentDeep), plateShape)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Legend("Closed door") { p, r -> drawDoor(p, r, DOOR_CLOSED) }
-            Legend("Open door") { p, r -> drawDoor(p, r, DOOR_OPEN) }
-            Legend("Lock / switch") { p, r -> drawBadge(p, r * 0.8f, INTERACT) }
-            Legend("Pickup") { p, r -> drawPickup(p, r * 0.65f, PICKUP) }
+            Legend("Closed door") { p, r -> drawDoor(p, r * 1.15f, open = false) }
+            Legend("Open door") { p, r -> drawDoor(p, r * 1.15f, open = true) }
+            Legend("Lock") { p, r -> drawBadge(p, r * 1.15f, INTERACT) }
+            Legend("Switch") { p, r -> drawSwitch(p, r * 1.15f, INTERACT) }
+            Legend("Pickup") { p, r ->
+                drawCircle(Brush.radialGradient(listOf(PICKUP.copy(alpha = 0.8f), PICKUP.copy(alpha = 0.3f), Color.Transparent), center = p, radius = r * 1.2f), r * 1.2f, p)
+                drawCircle(INK.copy(alpha = 0.7f), r * 0.85f, p, style = Stroke(1.5f))
+            }
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+        Column(Modifier.align(Alignment.BottomEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.End) {
             MapButton(MapIcon.UP) {
                 Feedback.tick()
                 MapState.floorOffset -= FLOOR_STEP
@@ -535,14 +576,96 @@ fun MapPanel(modifier: Modifier = Modifier) {
     }
 }
 
-private fun DrawScope.drawDoor(p: Offset, r: Float, c: Color) {
-    drawRect(c, topLeft = p - Offset(r, r * 0.45f), size = Size(r * 2, r * 0.9f))
-    drawRect(Color.Black, topLeft = p - Offset(r, r * 0.45f), size = Size(r * 2, r * 0.9f), style = Stroke(1.5f))
+// Map tokens: round parchment stamps with a darker rim and a soft shadow, the glyph in the map's sepia ink.
+private val TOKEN = Color(0xFFE4CFA0)
+private val TOKEN_RIM = Color(0xFF7A5A30)
+private val INK_RED = Color(0xFF8E2416)
+private val INK_GREEN = Color(0xFF34602A)
+
+private fun DrawScope.drawToken(p: Offset, r: Float) {
+    drawCircle(Color.Black.copy(alpha = 0.35f), r * 1.05f, p + Offset(r * 0.12f, r * 0.16f))
+    drawCircle(Brush.radialGradient(listOf(TOKEN, Color(0xFFC9AC74)), center = p - Offset(r * 0.3f, r * 0.3f), radius = r * 1.4f), r, p)
+    drawCircle(TOKEN_RIM, r, p, style = Stroke(r * 0.14f))
+}
+
+private fun DrawScope.drawDoor(p: Offset, r: Float, open: Boolean) {
+    drawToken(p, r)
+    val ink = if (open) INK_GREEN else INK_RED
+    val w = r * 0.9f
+    val h = r * 1.15f
+    val top = p.y - h / 2
+    if (!open) {
+        // Arched door with a bar across it.
+        val door = Path().apply {
+            moveTo(p.x - w / 2, p.y + h / 2)
+            lineTo(p.x - w / 2, top + w / 2)
+            quadraticTo(p.x - w / 2, top, p.x, top)
+            quadraticTo(p.x + w / 2, top, p.x + w / 2, top + w / 2)
+            lineTo(p.x + w / 2, p.y + h / 2)
+            close()
+        }
+        drawPath(door, ink)
+        drawLine(TOKEN, Offset(p.x - w * 0.42f, p.y + h * 0.05f), Offset(p.x + w * 0.42f, p.y + h * 0.05f), r * 0.14f)
+    } else {
+        // Empty arch with the door leaf swung aside.
+        val arch = Path().apply {
+            moveTo(p.x - w / 2, p.y + h / 2)
+            lineTo(p.x - w / 2, top + w / 2)
+            quadraticTo(p.x - w / 2, top, p.x, top)
+            quadraticTo(p.x + w / 2, top, p.x + w / 2, top + w / 2)
+            lineTo(p.x + w / 2, p.y + h / 2)
+        }
+        drawPath(arch, ink, style = Stroke(r * 0.14f))
+        val leaf = Path().apply {
+            moveTo(p.x + w / 2, p.y + h / 2)
+            lineTo(p.x + w / 2, top + w * 0.45f)
+            lineTo(p.x + w * 0.05f, top + w * 0.7f)
+            lineTo(p.x + w * 0.05f, p.y + h * 0.62f)
+            close()
+        }
+        drawPath(leaf, ink)
+    }
 }
 
 private fun DrawScope.drawPickup(p: Offset, r: Float, c: Color) {
-    drawCircle(Color.Black, r + 1.5f, p)
+    drawCircle(INK, r + 1.5f, p)
     drawCircle(c, r, p)
+}
+
+// Lock: a keyhole.
+private fun DrawScope.drawBadge(p: Offset, r: Float, @Suppress("UNUSED_PARAMETER") c: Color) {
+    drawToken(p, r)
+    drawCircle(INK, r * 0.26f, p - Offset(0f, r * 0.2f))
+    val hole = Path().apply {
+        moveTo(p.x - r * 0.1f, p.y - r * 0.15f)
+        lineTo(p.x + r * 0.1f, p.y - r * 0.15f)
+        lineTo(p.x + r * 0.22f, p.y + r * 0.5f)
+        lineTo(p.x - r * 0.22f, p.y + r * 0.5f)
+        close()
+    }
+    drawPath(hole, INK)
+}
+
+// Puzzle receptacle: an empty slot set in a stone ring.
+private fun DrawScope.drawDiamond(p: Offset, r: Float, @Suppress("UNUSED_PARAMETER") c: Color) {
+    drawToken(p, r)
+    drawCircle(INK, r * 0.55f, p, style = Stroke(r * 0.12f))
+    val slot = Path().apply {
+        moveTo(p.x, p.y - r * 0.38f)
+        lineTo(p.x + r * 0.3f, p.y)
+        lineTo(p.x, p.y + r * 0.38f)
+        lineTo(p.x - r * 0.3f, p.y)
+        close()
+    }
+    drawPath(slot, INK)
+}
+
+// Switch: a lever on a base.
+private fun DrawScope.drawSwitch(p: Offset, r: Float, @Suppress("UNUSED_PARAMETER") c: Color) {
+    drawToken(p, r)
+    drawRect(INK, topLeft = p + Offset(-r * 0.5f, r * 0.2f), size = Size(r * 1.0f, r * 0.3f))
+    drawLine(INK, p + Offset(-r * 0.05f, r * 0.25f), p + Offset(r * 0.32f, -r * 0.48f), r * 0.16f, StrokeCap.Round)
+    drawCircle(INK, r * 0.16f, p + Offset(r * 0.32f, -r * 0.48f))
 }
 
 private fun DrawScope.drawStar(p: Offset, r: Float, c: Color, hollow: Boolean) {
@@ -557,23 +680,6 @@ private fun DrawScope.drawStar(p: Offset, r: Float, c: Color, hollow: Boolean) {
     path.close()
     if (!hollow) drawPath(path, c)
     drawPath(path, if (hollow) c else Color.Black, style = Stroke(if (hollow) 2f else 1.5f))
-}
-
-private fun DrawScope.drawBadge(p: Offset, r: Float, c: Color) {
-    drawCircle(c, r, p)
-    drawCircle(Color.Black, r, p, style = Stroke(1.5f))
-}
-
-private fun DrawScope.drawDiamond(p: Offset, r: Float, c: Color) {
-    val path = Path().apply {
-        moveTo(p.x, p.y - r)
-        lineTo(p.x + r, p.y)
-        lineTo(p.x, p.y + r)
-        lineTo(p.x - r, p.y)
-        close()
-    }
-    drawPath(path, c)
-    drawPath(path, Color.Black, style = Stroke(1.5f))
 }
 
 private enum class MapIcon { UP, DOWN, PLUS, MINUS, FOLLOW }
@@ -592,13 +698,13 @@ private fun MapButton(icon: MapIcon, enabled: Boolean = true, onClick: () -> Uni
     val tint = Classic.bronzeLight
     val deep = ThemeState.palette.accentDeep
     Box(
-        Modifier.size(38.dp)
+        Modifier.size(30.dp)
             .alpha(if (enabled) 1f else 0.4f)
             .mapPlate()
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(20.dp)) {
+        Canvas(Modifier.size(15.dp)) {
             val w = size.width
             val c = center
             val stroke = Stroke(width = w * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -638,7 +744,30 @@ private fun MapButton(icon: MapIcon, enabled: Boolean = true, onClick: () -> Uni
 @Composable
 private fun Legend(label: String, mark: DrawScope.(Offset, Float) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Canvas(Modifier.size(11.dp)) { mark(center, size.width * 0.42f) }
-        GameText(label, height = 9.dp, fallback = Classic.small)
+        Canvas(Modifier.size(12.dp)) { mark(center, size.width * 0.42f) }
+        GameText(label, height = 10.dp, fallback = Classic.small)
     }
+}
+
+
+private val PARCHMENT_LIGHT = Color(0xFFE2CC9C)
+private val PARCHMENT_DARK = Color(0xFFB08C58)
+private val INK = Color(0xFF2B1B0D)
+
+/** Lara: a white arrowhead with an ink outline. */
+private fun DrawScope.drawLaraMarker(p: Offset, dir: Offset, s: Float, @Suppress("UNUSED_PARAMETER") accent: Color) {
+    val side = Offset(-dir.y, dir.x)
+    val tip = p + dir * s
+    val path = Path().apply {
+        moveTo(tip.x, tip.y)
+        val l = p - dir * (s * 0.7f) + side * (s * 0.75f)
+        val notch = p - dir * (s * 0.25f)
+        val r = p - dir * (s * 0.7f) - side * (s * 0.75f)
+        lineTo(l.x, l.y)
+        lineTo(notch.x, notch.y)
+        lineTo(r.x, r.y)
+        close()
+    }
+    drawPath(path, INK, style = Stroke(width = s * 0.32f, join = StrokeJoin.Round))
+    drawPath(path, Color.White)
 }

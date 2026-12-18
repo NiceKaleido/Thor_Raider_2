@@ -3,6 +3,7 @@
 #include "bcdec.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,6 +121,27 @@ bool loadDdsImage(const std::string& path, int maxWidth, std::vector<uint8_t>& o
     return true;
 }
 
+void storePixels(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, int scale, GameFont& out) {
+    out.width = int(w) / scale;
+    out.height = int(h) / scale;
+    out.pixels.assign(size_t(out.width) * out.height * 4, 0);
+    for (int y = 0; y < out.height; ++y)
+        for (int x = 0; x < out.width; ++x) {
+            uint32_t acc[4] = {0, 0, 0, 0};
+            for (int dy = 0; dy < scale; ++dy)
+                for (int dx = 0; dx < scale; ++dx) {
+                    const uint8_t* p = &rgba[(size_t(y * scale + dy) * w + size_t(x * scale + dx)) * 4];
+                    uint32_t a = p[3];
+                    acc[0] += p[0] * a / 255;
+                    acc[1] += p[1] * a / 255;
+                    acc[2] += p[2] * a / 255;
+                    acc[3] += a;
+                }
+            uint8_t* o = &out.pixels[(size_t(y) * size_t(out.width) + size_t(x)) * 4];
+            for (int c = 0; c < 4; ++c) o[c] = uint8_t(acc[c] / uint32_t(scale * scale));
+        }
+}
+
 bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
     std::ifstream in(path, std::ios::binary);
     std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -128,6 +150,26 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
     if (!decodeDds(d, rgba, w, h)) {
         if (error) *error = "font missing or unsupported: " + path;
         return false;
+    }
+    // The classic sheet (FONT*_OG.DDS, 256 px) has the remastered sheet's layout at 1/8 scale, but its rows touch, so
+    // its glyph boxes are taken from the remastered sheet and scaled down.
+    if (size_t og = path.rfind("_OG.DDS"); og != std::string::npos && og + 7 == path.size()) {
+        GameFont hi;
+        if (loadGameFont(path.substr(0, og) + ".DDS", hi, nullptr) && hi.width > int(w)) {
+            double f = double(w) / hi.width;
+            out.glyphs.clear();
+            for (const Glyph& g : hi.glyphs) {
+                Glyph o = g;
+                o.x = int(g.x * f);
+                o.y = int(g.y * f);
+                o.w = std::max(1, int(std::ceil((g.x + g.w) * f)) - o.x);
+                o.h = std::max(1, int(std::ceil((g.y + g.h) * f)) - o.y);
+                o.baseline = int(std::lround((g.y + g.baseline) * f)) - o.y;
+                out.glyphs.push_back(o);
+            }
+            storePixels(rgba, w, h, 1, out);
+            return true;
+        }
     }
     auto alpha = [&](uint32_t x, uint32_t y) { return rgba[(size_t(y) * w + x) * 4 + 3]; };
     std::vector<int> rowCount(h, 0);
@@ -153,6 +195,32 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
     if (big.size() < 4) {
         if (error) *error = "font rows not found";
         return false;
+    }
+    // Rows joined by descenders (TR6's handwriting) show up as one tall band: split such bands at their thinnest
+    // lines, as many times as they are taller than a normal row.
+    if (big.size() > 4) {
+        std::vector<int> hs;
+        for (size_t i = 2; i < big.size(); ++i) hs.push_back(big[i].end - big[i].start);
+        std::sort(hs.begin(), hs.end());
+        int row = hs[hs.size() / 2];
+        std::vector<Run> split;
+        for (size_t i = 0; i < big.size(); ++i) {
+            Run b = big[i];
+            int parts = i < 2 ? 1 : int(std::lround(double(b.end - b.start) / row));
+            for (int k = 1; k < parts; ++k) {
+                int target = b.start + (b.end - b.start) / (parts - k + 1);
+                int best = target, bestFill = 1 << 30;
+                for (int y = target - row / 3; y <= target + row / 3; ++y)
+                    if (y > b.start && y < b.end && rowCount[size_t(y)] < bestFill) {
+                        bestFill = rowCount[size_t(y)];
+                        best = y;
+                    }
+                split.push_back({b.start, best});
+                b.start = best + 1;
+            }
+            split.push_back(b);
+        }
+        big = split;
     }
     out.glyphs.clear();
     int scale = w >= 1024 ? 2 : 1;
@@ -183,10 +251,24 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
             out.glyphs.push_back(g);
         }
     }
-    static const char* seq = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-    size_t next = 0;
-    size_t total = std::strlen(seq);
-    for (size_t b = 1; b < big.size() && next < total; ++b) {
+    // IV-VI sheet: after the HUD digits and a row of loose accents come the characters in a fixed order, one
+    // string per row. The glyphs are calligraphic (strokes of one letter can be further apart than two letters),
+    // so each row is split into exactly as many glyphs as the row holds by merging the smallest gaps between
+    // columns of ink.
+    static const char32_t* const kRowsIV[] = {
+        U"!\"#$%&'()*+,-./0123",
+        U"456789:;<=>?@ABC",
+        U"DEFGHIJKLMNOPQ",
+        U"RSTUVWXYZ[\\]^_`",
+        U"abcdefghijklmnopqr",
+        U"stuvwxyz{|}~¡¢£¤¥¦§",
+        U"©ª«¬®°±µ¶·º»¼½¾",
+        U"¿ÆÇÐ×ØÞßæçð÷øþ",
+    };
+    size_t rowIndex = 0;
+    for (size_t b = 1; b < big.size() && rowIndex < std::size(kRowsIV); ++b, ++rowIndex) {
+        const char32_t* row = kRowsIV[rowIndex];
+        size_t want = std::char_traits<char32_t>::length(row);
         const Run& band = big[b];
         std::vector<int> colCount(w, 0);
         std::vector<int> rowFill(size_t(band.end - band.start), 0);
@@ -196,45 +278,33 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
                     ++colCount[x];
                     ++rowFill[size_t(y - band.start)];
                 }
-        std::vector<Run> raw = runs(colCount, 0);
-        if (raw.empty()) continue;
-        std::vector<int> gaps;
-        for (size_t i = 1; i < raw.size(); ++i) gaps.push_back(raw[i].start - raw[i - 1].end);
-        int threshold = 0;
-        if (!gaps.empty()) {
-            std::vector<int> sorted = gaps;
-            std::sort(sorted.begin(), sorted.end());
-            int lo = sorted.front(), hi = sorted.back();
-            if (hi >= lo * 3 + 6) {
-                double best = -1;
-                for (int t = lo + 1; t <= hi; ++t) {
-                    double n0 = 0, n1 = 0, s0 = 0, s1 = 0;
-                    for (int g : sorted) {
-                        if (g < t) { n0 += 1; s0 += g; } else { n1 += 1; s1 += g; }
-                    }
-                    if (!n0 || !n1) continue;
-                    double m0 = s0 / n0, m1 = s1 / n1, v = n0 * n1 * (m0 - m1) * (m0 - m1);
-                    if (v > best) {
-                        best = v;
-                        threshold = t;
-                    }
+        std::vector<Run> glyphs = runs(colCount, 0);
+        // The last row may hold more glyphs than listed: only the listed ones (from the left) are used.
+        while (glyphs.size() > want) {
+            size_t best = 1;
+            int bestGap = 1 << 30;
+            // The cost favours closing small gaps that leave a narrow glyph (the two strokes of a quote) over
+            // joining two whole glyphs that happen to stand close together.
+            for (size_t i = 1; i < glyphs.size(); ++i) {
+                int gap = (glyphs[i].start - glyphs[i - 1].end) * 3 + (glyphs[i].end - glyphs[i - 1].start);
+                if (gap < bestGap) {
+                    bestGap = gap;
+                    best = i;
                 }
             }
+            glyphs[best - 1].end = glyphs[best].end;
+            glyphs.erase(glyphs.begin() + long(best));
         }
-        std::vector<Run> glyphs;
-        for (size_t i = 0; i < raw.size(); ++i) {
-            if (!glyphs.empty() && i > 0 && raw[i].start - raw[i - 1].end < threshold) glyphs.back().end = raw[i].end;
-            else glyphs.push_back(raw[i]);
-        }
+        if (getenv("THOR_FONT_DEBUG")) fprintf(stderr, "band %d-%d: %zu glyphs for %zu\n", band.start, band.end, glyphs.size(), want);
+        if (glyphs.size() != want) continue;
         int peak = *std::max_element(rowFill.begin(), rowFill.end());
         int baseline = 0;
         for (int y = 0; y < int(rowFill.size()); ++y)
             if (rowFill[size_t(y)] > peak * 45 / 100) baseline = y;
-        if (getenv("THOR_FONT_DEBUG")) fprintf(stderr, "band %d-%d: %zu glyphs, gap threshold %d, baseline %d\n", band.start, band.end, glyphs.size(), threshold, baseline);
-        for (const Run& r : glyphs) {
-            if (next >= total) break;
+        for (size_t i = 0; i < want; ++i) {
+            const Run& r = glyphs[i];
             Glyph g;
-            g.codepoint = uint32_t(uint8_t(seq[next++]));
+            g.codepoint = uint32_t(row[i]);
             g.x = r.start / scale;
             g.y = band.start / scale;
             g.w = (r.end - r.start + scale - 1) / scale;
@@ -247,24 +317,7 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
         if (error) *error = "no glyphs matched";
         return false;
     }
-    out.width = int(w) / scale;
-    out.height = int(h) / scale;
-    out.pixels.assign(size_t(out.width) * out.height * 4, 0);
-    for (int y = 0; y < out.height; ++y)
-        for (int x = 0; x < out.width; ++x) {
-            uint32_t acc[4] = {0, 0, 0, 0};
-            for (int dy = 0; dy < scale; ++dy)
-                for (int dx = 0; dx < scale; ++dx) {
-                    const uint8_t* p = &rgba[(size_t(y * scale + dy) * w + size_t(x * scale + dx)) * 4];
-                    uint32_t a = p[3];
-                    acc[0] += p[0] * a / 255;
-                    acc[1] += p[1] * a / 255;
-                    acc[2] += p[2] * a / 255;
-                    acc[3] += a;
-                }
-            uint8_t* o = &out.pixels[(size_t(y) * size_t(out.width) + size_t(x)) * 4];
-            for (int c = 0; c < 4; ++c) o[c] = uint8_t(acc[c] / uint32_t(scale * scale));
-        }
+    storePixels(rgba, w, h, scale, out);
     return true;
 }
 

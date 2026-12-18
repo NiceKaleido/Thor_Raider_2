@@ -70,7 +70,7 @@ object StatusState {
     val shownWeapon: Int
         get() {
             val s = status ?: return lastWeapon
-            if (s.gunType in 1..8) lastWeapon = s.gunType
+            if (s.gunType in 1..8 || (s.game == 6 && s.gunType > 0)) lastWeapon = s.gunType
             return lastWeapon
         }
 
@@ -95,7 +95,8 @@ fun weaponModelPath(game: Int, type: Int): String? {
     return "$game/ITEM/${name}_OPTION.TRM"
 }
 
-class ModelView(val yaw: Float, val pitch: Float, val objectPitch: Float)
+/** [rot]: IV/V item rotation (radians around Y, X, Z) as the game's ring applies it. */
+class ModelView(val yaw: Float, val pitch: Float, val objectPitch: Float, val rot: FloatArray? = null)
 
 private const val TR_ANGLE = (Math.PI / 32768.0).toFloat()
 
@@ -125,19 +126,39 @@ fun medikitView(big: Boolean): ModelView = when {
 }
 
 fun modelView(item: InvItem?, modernYaw: Float = 0.6f, modernPitch: Float = 0.38f, modernFixed: Boolean = false): ModelView {
+    // IV/V: the ring's own rotation for the item, seen slightly from above like the ring camera. The ring shows the
+    // items at rest from the side facing yaw pi (medipack crosses, binocular lenses); an eighth turn of the ring's spin
+    // past that shows every item from three quarters.
+    item?.rotation?.let { return ModelView(PI + 0.785f, 0.3f, 0f, it) }
+    // VI: the model comes turned as the game's inventory shows it, facing the viewer; seen a little from above.
+    if (item != null && item.model.contains(".GMX#")) return ModelView(0.35f, 0.25f, 0f)
     val classic = ThemeState.classic
     if (item != null && !classic && !modernFixed) {
         val game = ThemeState.runningGame.takeIf { it in 1..3 } ?: ThemeState.activeGame
         (modernWeaponViews["$game:${item.base}"] ?: modernWeaponViews[item.base])?.let { return it }
     }
-    if (item != null && (classic || !modernFixed)) {
+    // IV-VI report no ring angles (all zero): the default view below suits their models.
+    if (item != null && (classic || !modernFixed) && (item.itemYaw != 0 || item.ringPitch != 0 || item.itemPitch != 0)) {
         return ModelView(Math.PI.toFloat() - item.itemYaw * TR_ANGLE, -item.ringPitch * TR_ANGLE, -item.itemPitch * TR_ANGLE)
     }
     return ModelView(modernYaw, modernPitch, 0f)
 }
 
-fun modelKey(game: Int, objectId: Int, modern: String?, aligned: Boolean = true): String? {
+fun modelKey(game: Int, objectId: Int, modern: String?, aligned: Boolean = true, objectNumber: Int = 0): String? {
     val level = InventoryState.levelFile
+    // IV and V: the classic models come from the level file (by the game's object number).
+    val classicGame = when {
+        level.endsWith(".TR4", ignoreCase = true) -> 4
+        level.endsWith(".TRC", ignoreCase = true) -> 5
+        else -> 0
+    }
+    if (classicGame != 0) {
+        val key = "classic:$classicGame:$objectNumber:$level"
+        if (ThemeState.classic && objectNumber > 0 && !Models.failed(key)) return key
+        return modern?.takeIf { it.isNotEmpty() }
+    }
+    // The classic (level file) models and the alignment to them only exist for I-III levels.
+    if (!level.endsWith(".PHD", ignoreCase = true) && !level.endsWith(".TR2", ignoreCase = true)) return modern?.takeIf { it.isNotEmpty() }
     if (ThemeState.classic) {
         val key = "classic:$game:$objectId:$level"
         if (level.isNotEmpty() && objectId > 0 && !Models.failed(key)) return key
@@ -180,7 +201,7 @@ object Models {
 }
 
 @Composable
-fun RotatingModel(relative: String, size: Dp, modifier: Modifier = Modifier, dim: Boolean = false, spin: Boolean = true, yaw0: Float = 0.6f, pitch: Float = 0.38f, objectPitch: Float = 0f) {
+fun RotatingModel(relative: String, size: Dp, modifier: Modifier = Modifier, dim: Boolean = false, spin: Boolean = true, yaw0: Float = 0.6f, pitch: Float = 0.38f, objectPitch: Float = 0f, rot: FloatArray? = null) {
     val handle = Models.handle(relative) ?: run {
         Box(modifier.size(size))
         return
@@ -189,10 +210,13 @@ fun RotatingModel(relative: String, size: Dp, modifier: Modifier = Modifier, dim
     val buffer = remember(px) { ByteBuffer.allocateDirect(px * px * 4).order(ByteOrder.nativeOrder()) }
     val bitmap = remember(px) { Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888) }
     var frame by remember { mutableIntStateOf(0) }
-    LaunchedEffect(handle, px, spin, yaw0, pitch, objectPitch) {
+    LaunchedEffect(handle, px, spin, yaw0, pitch, objectPitch, rot?.contentHashCode()) {
         var yaw = yaw0
         while (true) {
-            NativeBridge.renderModel(handle, yaw, pitch, objectPitch, px, buffer)
+            // The classic models already carry their frame rotation; the remastered ones get it here.
+            val ownFrame = if (relative.startsWith("classic:")) 0f else 1f
+            if (rot != null) NativeBridge.renderModelRotated(handle, yaw, pitch, rot[0], rot[1], rot[2], ownFrame * rot.getOrElse(3) { 0f }, ownFrame * rot.getOrElse(4) { 0f }, ownFrame * rot.getOrElse(5) { 0f }, px, buffer)
+            else NativeBridge.renderModel(handle, yaw, pitch, objectPitch, px, buffer)
             buffer.rewind()
             bitmap.copyPixelsFromBuffer(buffer)
             frame++
@@ -207,8 +231,14 @@ fun RotatingModel(relative: String, size: Dp, modifier: Modifier = Modifier, dim
 
 @Composable
 fun HudNumber(value: Int, height: Dp, modifier: Modifier = Modifier) {
-    val font = GameFonts.get(ThemeState.activeGame) ?: return
-    val digits = (0..9).map { font.glyphs[(0xE000 + it).toChar()] ?: return }
+    val font = GameFonts.get(ThemeState.activeGame)
+    val digits = font?.let { f -> (0..9).mapNotNull { f.glyphs[(0xE000 + it).toChar()] }.takeIf { it.size == 10 } }
+    if (font == null || digits == null) {
+        // No HUD digits in the font (yet): plain numerals with a shadow, as the game's HUD.
+        val px = with(LocalDensity.current) { height.toSp() }
+        Text(value.toString(), modifier = modifier, style = Classic.body.copy(fontSize = px * 0.8f, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Color.White, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, Offset(2f, 2f), 3f)))
+        return
+    }
     val text = value.toString()
     val density = LocalDensity.current
     val cell = digits[0]
@@ -231,15 +261,26 @@ fun HudNumber(value: Int, height: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-private val healthColors = listOf(Color(0xFFFF5A3C), Color(0xFFB41E14), Color(0xFF5C0A06))
-private val poisonColors = listOf(Color(0xFFE6E64A), Color(0xFF8FA81E), Color(0xFF4C5A0A))
-private val airColors = listOf(Color(0xFF8ED2FF), Color(0xFF2C78D2), Color(0xFF0E3470))
-private val sprintColors = listOf(Color(0xFFFFE27A), Color(0xFFD99A16), Color(0xFF6E4706))
+// TR1's bar colours (the remaster draws the bars the same in classic and modern graphics): bronze health and
+// sea-green air, from the colour records the game passes to its bar routine.
+private val healthColors = listOf(Color(0xFFB08540), Color(0xFFA47848))
+private val poisonColors = listOf(Color(0xFF00FF00), Color(0xFF00C000), Color(0xFF008000))
+private val airColors = listOf(Color(0xFF859A85), Color(0xFF5CA09C))
+// TR3 sprint runs from red on the left to yellow on the right.
+private val sprintColors = listOf(Color(0xFFF00000), Color(0xFFF0F000))
 
 @Composable
-fun GameBar(value: Int, max: Int, colors: List<Color>, modifier: Modifier = Modifier) {
+fun GameBar(value: Int, max: Int, colors: List<Color>, modifier: Modifier = Modifier, horizontal: Boolean = false, tr2: List<Color>? = null, tr4: List<Color>? = null) {
     val target = (value.toFloat() / max.coerceAtLeast(1)).coerceIn(0f, 1f)
     val fraction by androidx.compose.animation.core.animateFloatAsState(target, androidx.compose.animation.core.tween(140), label = "bar")
+    if (tr4 != null) {
+        Canvas(modifier.height(14.dp)) { drawTr4Bar(fraction, tr4) }
+        return
+    }
+    if (tr2 != null) {
+        Canvas(modifier.height(14.dp)) { drawTr2Bar(fraction, tr2) }
+        return
+    }
     val frameLight = ThemeState.palette.accentLight
     val frameDeep = ThemeState.palette.accentDeep
     Canvas(modifier.height(14.dp)) {
@@ -251,13 +292,88 @@ fun GameBar(value: Int, max: Int, colors: List<Color>, modifier: Modifier = Modi
         drawRect(frameDeep, topLeft = Offset(size.width - b, 0f), size = Size(b, size.height))
         if (fraction > 0f) {
             drawRect(
-                Brush.verticalGradient(colors),
+                if (horizontal) Brush.horizontalGradient(colors, startX = b, endX = size.width - b) else Brush.verticalGradient(colors),
                 topLeft = Offset(b, b),
                 size = Size((size.width - 2 * b) * fraction, size.height - 2 * b),
             )
             drawRect(Color.White.copy(alpha = 0.18f), topLeft = Offset(b, b), size = Size((size.width - 2 * b) * fraction, (size.height - 2 * b) * 0.35f))
         }
     }
+}
+
+// TR2's and TR3's bars as the remaster draws them (measured from the game at 1080p): a 2 px frame shading from dark teal
+// (top-left, bottom-right) to light grey (top-right, bottom-left), a black border, and a fill whose colour runs
+// across the full bar width with a bright band a third of the way down.
+private val TR2_TEAL = Color(0xFF5D8383)
+private val TR2_GREY = Color(0xFFA0A1A1)
+val TR2_HEALTH = listOf(Color(0xFFDA2F20), Color(0xFF7A7D25), Color(0xFF71F44A))
+val TR2_AIR = listOf(Color(0xFF419298), Color(0xFF419277), Color(0xFF409154), Color(0xFF419236))
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTr2Bar(fraction: Float, hue: List<Color>) {
+    val f = size.height / 31f
+    val frame = 2f * f
+    val black = 3f * f
+    val w = size.width
+    val h = size.height
+    drawRect(Color.Black)
+    drawRect(Brush.horizontalGradient(listOf(TR2_TEAL, TR2_GREY)), size = Size(w, frame))
+    drawRect(Brush.horizontalGradient(listOf(TR2_GREY, TR2_TEAL)), topLeft = Offset(0f, h - frame), size = Size(w, frame))
+    drawRect(Brush.verticalGradient(listOf(TR2_TEAL, TR2_GREY)), size = Size(frame, h))
+    drawRect(Brush.verticalGradient(listOf(TR2_GREY, TR2_TEAL)), topLeft = Offset(w - frame, 0f), size = Size(frame, h))
+    val x0 = frame + black
+    val y0 = frame + black
+    val fw = (w - 2 * x0) * fraction
+    val fh = h - y0 - frame - 2f * f
+    if (fw <= 0f) return
+    drawRect(Brush.horizontalGradient(hue, startX = x0, endX = w - x0), topLeft = Offset(x0, y0), size = Size(fw, fh))
+    drawRect(
+        Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = 0.28f), 0.22f to Color.Transparent, 0.36f to Color.Transparent,
+            0.5f to Color.Black.copy(alpha = 0.24f), 1f to Color.Black.copy(alpha = 0.51f),
+            startY = y0, endY = y0 + fh,
+        ),
+        topLeft = Offset(x0, y0), size = Size(fw, fh),
+    )
+}
+
+// TR4's and TR5's bars as the IV-VI remaster draws them (measured from TR4 at 720p): the same 3 px teal-to-grey
+// frame and black border as TR2/TR3, and a fill running across the full bar width, shaded symmetrically: darkest
+// (47%) at the top and bottom edge, full brightness in the middle fifth.
+val TR4_HEALTH = listOf(Color(0xFF7E0000), Color(0xFF02F800))
+// Air and sprint from the games' bar colour records (tomb4.dll / tomb5.dll): teal to green, red to yellow.
+val TR4_AIR = listOf(Color(0xFF00929A), Color(0xFF009202))
+val TR4_SPRINT = listOf(Color(0xFFF00000), Color(0xFFF0F000))
+// VI's bars are one colour each, as the remaster draws them (tomb6.dll's HUD colours, BGR, doubled to full range):
+// red health, light blue grip, orange air.
+val TR6_HEALTH = listOf(Color(0xFFC0180A), Color(0xFFC0180A))
+val TR6_AIR = listOf(Color(0xFFFEBE5E), Color(0xFFFEBE5E))
+val TR6_GRIP = listOf(Color(0xFF5EBEFE), Color(0xFF5EBEFE))
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTr4Bar(fraction: Float, hue: List<Color>) {
+    val f = size.height / 27f
+    val frame = 3f * f
+    val black = 3f * f
+    val w = size.width
+    val h = size.height
+    drawRect(Color.Black)
+    drawRect(Brush.horizontalGradient(listOf(TR2_TEAL, TR2_GREY)), size = Size(w, frame))
+    drawRect(Brush.horizontalGradient(listOf(TR2_GREY, TR2_TEAL)), topLeft = Offset(0f, h - frame), size = Size(w, frame))
+    drawRect(Brush.verticalGradient(listOf(TR2_TEAL, TR2_GREY)), size = Size(frame, h))
+    drawRect(Brush.verticalGradient(listOf(TR2_GREY, TR2_TEAL)), topLeft = Offset(w - frame, 0f), size = Size(frame, h))
+    val x0 = frame + black
+    val y0 = frame + black
+    val fw = (w - 2 * x0) * fraction
+    val fh = h - 2 * y0
+    if (fw <= 0f) return
+    drawRect(Brush.horizontalGradient(hue, startX = x0, endX = w - x0), topLeft = Offset(x0, y0), size = Size(fw, fh))
+    drawRect(
+        Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = 0.53f), 0.4f to Color.Black.copy(alpha = 0.24f), 0.43f to Color.Transparent,
+            0.57f to Color.Transparent, 0.6f to Color.Black.copy(alpha = 0.24f), 1f to Color.Black.copy(alpha = 0.53f),
+            startY = y0, endY = y0 + fh,
+        ),
+        topLeft = Offset(x0, y0), size = Size(fw, fh),
+    )
 }
 
 @Composable
@@ -269,40 +385,54 @@ fun HudStrip(modifier: Modifier = Modifier) {
     val game = s.game
     Row(modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            Modifier.clickable(enabled = InventoryState.weapon(game, s.gunType) != null) { InventoryState.drawOrHolster(game, s) },
+            Modifier.clickable(enabled = game != 6 && InventoryState.weapon(game, s.gunType) != null) { InventoryState.drawOrHolster(game, s) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val gun = InventoryState.weapon(game, weapon)
-            val path = weaponModelPath(game, weapon)
+            // IV-VI: the gun's own inventory model; I-III: the ring's *_OPTION model.
+            val path = if (game >= 4) gun?.model else weaponModelPath(game, weapon)
             val view = modelView(gun)
-            if (gun != null) modelKey(game, gun.objectId, path, aligned = false)?.let {
-                RotatingModel(it, 68.dp, dim = s.gunType !in 1..8, yaw0 = view.yaw, pitch = view.pitch, objectPitch = view.objectPitch)
+            if (gun != null) modelKey(game, gun.objectId, path, aligned = false, objectNumber = gun.objectNumber)?.let {
+                RotatingModel(it, 68.dp, dim = game != 6 && s.gunType !in 1..8, yaw0 = view.yaw, pitch = view.pitch, objectPitch = view.objectPitch, rot = view.rot)
             }
-            val ammo = s.ammo.getOrElse(weapon) { -1 }
-            if (gun != null && weapon != 1 && ammo >= 0) HudNumber(ammo, 24.dp, Modifier.padding(start = 2.dp))
+            if (game == 6) {
+                // VI: the equipped weapon (VI keeps it ready) with the clips left and the rounds in the clip, as the
+                // game's HUD shows them ("29/12").
+                if (gun != null && s.ammo[2] >= 0) HudNumber(s.ammo[2], 24.dp, Modifier.padding(start = 2.dp))
+                if (gun != null && s.ammo[1] >= 0) HudNumber(s.ammo[1], 16.dp, Modifier.padding(start = 6.dp))
+            } else {
+                val ammo = s.ammo.getOrElse(weapon) { -1 }
+                if (gun != null && weapon != 1 && ammo >= 0) HudNumber(ammo, 24.dp, Modifier.padding(start = 2.dp))
+            }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            GameBar(s.health, 1000, healthColors, Modifier.fillMaxWidth())
-            if (s.air < s.airMax) GameBar(s.air, s.airMax, airColors, Modifier.fillMaxWidth())
-            if (s.sprint in 0 until 120) GameBar(s.sprint, 120, sprintColors, Modifier.fillMaxWidth())
+            val iv = game >= 4
+            GameBar(s.health, 1000, healthColors, Modifier.fillMaxWidth(), tr2 = if (game in 2..3) TR2_HEALTH else null, tr4 = if (game == 6) TR6_HEALTH else if (iv) TR4_HEALTH else null)
+            if (s.air in 0 until s.airMax) GameBar(s.air, s.airMax, airColors, Modifier.fillMaxWidth(), tr2 = if (game in 2..3) TR2_AIR else null, tr4 = if (game == 6) TR6_AIR else if (iv) TR4_AIR else null)
+            if (s.sprint in 0 until 120) GameBar(s.sprint, 120, sprintColors, Modifier.fillMaxWidth(), horizontal = true, tr2 = if (game in 2..3) sprintColors else null, tr4 = if (game == 6) TR6_GRIP else if (iv) TR4_SPRINT else null)
         }
-        InventoryState.items.filter { it.isMedi }.sortedBy { it.base.length }.forEach { medi ->
+        val medis = InventoryState.items.filter { it.isMedi && it.model.isNotEmpty() }
+        // VI has seven kinds of health items: the three that heal most, the antidote left out (by their object in
+        // INVENT.GMX: large health pack, small medipack, pills, bandages, chocolate).
+        val shownMedis = if (game == 6) {
+            val order = listOf(9, 13, 12, 8, 10)
+            medis.mapNotNull { m -> order.indexOf(m.model.substringAfter(".GMX#").substringBefore('@').toIntOrNull() ?: -1).takeIf { it >= 0 }?.let { it to m } }
+                .sortedBy { it.first }.take(3).map { it.second }
+        } else medis.sortedBy { it.base.length }
+        shownMedis.forEach { medi ->
             val big = medi.base == "BIGMEDI"
-            val mediView = medikitView(big)
+            val mediView = if (medi.rotation != null || game == 6) modelView(medi) else medikitView(big)
             Box(
                 Modifier.padding(start = 10.dp)
                     .size(64.dp)
                     .clickable(enabled = s.health in 1 until 1000) { InventoryState.use(medi, game, s) },
                 contentAlignment = Alignment.Center,
             ) {
-                modelKey(game, medi.objectId, medi.model, aligned = false)?.let { key ->
-                    RotatingModel(key, 58.dp, spin = false, yaw0 = mediView.yaw, pitch = mediView.pitch, objectPitch = mediView.objectPitch)
+                modelKey(game, medi.objectId, medi.model, aligned = false, objectNumber = medi.objectNumber)?.let { key ->
+                    RotatingModel(key, 58.dp, spin = false, yaw0 = mediView.yaw, pitch = mediView.pitch, objectPitch = mediView.objectPitch, rot = mediView.rot)
                 }
-                Text(
-                    medi.qty.toString(),
-                    style = Classic.body.copy(fontSize = 15.sp, color = Color.White),
-                    modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.75f), CircleShape).padding(horizontal = 6.dp),
-                )
+                // The count in the game's own HUD digits (classic or modern, following the graphics mode).
+                HudNumber(medi.qty, 20.dp, Modifier.align(Alignment.BottomEnd))
             }
         }
     }

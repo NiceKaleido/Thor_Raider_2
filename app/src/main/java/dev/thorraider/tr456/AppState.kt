@@ -35,6 +35,7 @@ object AppState {
     var lowerScreen by mutableStateOf(true)
     var hideGameHud by mutableStateOf(true)
     var achievementsTab by mutableStateOf(false)
+    var hiddenTabs by mutableStateOf<Set<String>>(emptySet())
 
     val gameHudHidden: Boolean get() = lowerScreen && hideGameHud
 
@@ -89,6 +90,7 @@ object AppState {
         lowerScreen = s.lowerScreen
         hideGameHud = s.hideGameHud
         achievementsTab = s.achievementsTab
+        hiddenTabs = s.hiddenTabs
         dev.thorraider.tr456.steam.SteamAchievements.tabEnabled = s.achievementsTab
         dev.thorraider.tr456.steam.SteamAchievements.syncEnabled = s.achievementSync
     }
@@ -129,7 +131,10 @@ object AppState {
             openCompanion(activity)
         } else {
             closeCompanion()
-            if (inGame) NativeBridge.setGameHudHidden(false)
+            if (inGame) {
+                NativeBridge.setGameHudHidden(false)
+                NativeBridge.setPhotoMenuHidden(false)
+            }
             focusTopScreen(activity)
         }
     }
@@ -155,3 +160,6 @@ object AppState {
         companion = null
     }
 }
+
+/** Lower-screen game tabs that work in IV-VI so far (the I-III ones not listed here still need porting). */
+val GAME_TABS: List<String> = listOf("Inventory", "Map", "Saves", "Stats", "Photo")

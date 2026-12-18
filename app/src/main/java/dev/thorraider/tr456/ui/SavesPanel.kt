@@ -34,10 +34,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val SLOT_COUNT = 32
-private const val VK_F5 = 0x74
-private const val VK_F9 = 0x78
-private const val SCAN_F5 = 0x3f
-private const val SCAN_F9 = 0x43
 
 data class SaveSlot(val slot: Int, val used: Boolean, val number: Int, val level: Int, val timer: Int, val levelName: String) {
     val time: String
@@ -61,22 +57,19 @@ private enum class Pending { NONE, LOAD, OVERWRITE }
 
 private fun prefs(context: Context) = context.getSharedPreferences("saves", Context.MODE_PRIVATE)
 
-private fun pressKey(vk: Int, scan: Int) {
-    Thread {
-        NativeBridge.key(vk, scan, true)
-        Thread.sleep(120)
-        NativeBridge.key(vk, scan, false)
-    }.start()
-}
-
 @Composable
 fun SavesPanel() {
     val context = LocalContext.current
     val game = ThemeState.activeGame
     val status = StatusState.status
     val inLevel = AppState.inGame && status?.inLevel == true && status.health > 0
-    val canLoad = AppState.inGame
-    var quickSlot by remember(game) { mutableIntStateOf(prefs(context).getInt("quickSlot$game", SLOT_COUNT - 1)) }
+    // IV-V: in a level through the game's quick load; on the title screen and after Lara died through the game's
+    // own load list. VI: in a level only; its slot 0 is the game's own quick slot, the numbered slots start at 1.
+    val vi = ThemeState.runningGame == 3
+    val canLoad = AppState.inGame && (status?.game in 4..5 || (vi && status?.game == 6 && status.inLevel))
+    var storedQuick by remember(game) { mutableIntStateOf(prefs(context).getInt("quickSlot$game", SLOT_COUNT - 1)) }
+    val quickSlot = if (vi) 0 else storedQuick
+    fun slotLabel(slot: Int) = if (vi) (if (slot == 0) "quick slot" else "slot $slot") else "slot ${slot + 1}"
     var slots by remember { mutableStateOf<List<SaveSlot>>(emptyList()) }
     var selected by remember { mutableStateOf<Int?>(null) }
     var pending by remember { mutableStateOf(Pending.NONE) }
@@ -101,19 +94,19 @@ fun SavesPanel() {
     fun save(slot: Int) {
         Feedback.choose()
         NativeBridge.quickSave(slot)
-        message = "Saved to slot ${slot + 1}"
+        message = "Saved to ${slotLabel(slot)}"
         pending = Pending.NONE
         refresh++
     }
 
     fun load(slot: Int) {
         Feedback.choose()
-        if (inLevel) NativeBridge.quickLoad(slot) else NativeBridge.titleLoad(slot)
-        message = "Loading slot ${slot + 1}"
+        NativeBridge.quickLoad(slot)
+        message = "Loading ${slotLabel(slot)}"
         pending = Pending.NONE
     }
 
-    val quick = slots.getOrNull(quickSlot)
+    val quick = slots.firstOrNull { it.slot == quickSlot }
     val shape = RoundedCornerShape(8.dp)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(4.dp)) {
@@ -123,8 +116,8 @@ fun SavesPanel() {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    GameText("Quick slot ${quickSlot + 1}", height = 17.dp, fallback = Classic.heading)
-                    Text(if (quick?.used == true) "${quick.title}   ${quick.time}   save #${quick.number}" else "Empty", style = Classic.small)
+                    GameText(if (vi) "Quick slot" else "Quick slot ${quickSlot + 1}", height = 17.dp, fallback = Classic.heading)
+                    GameParagraph(if (quick?.used == true) "${quick.title}   ${quick.time}" else "Empty", height = 11.dp, fallback = Classic.small)
                 }
                 if (message.isNotEmpty()) GameText(message, height = 14.dp, fallback = Classic.body)
             }
@@ -136,7 +129,8 @@ fun SavesPanel() {
 
         SectionTitle("Save slots")
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            slots.forEach { s ->
+            // VI: the game's list starts at the file's second slot.
+            slots.filter { !vi || it.slot > 0 }.forEach { s ->
                 val isSel = selected == s.slot
                 Column(
                     Modifier.fillMaxWidth()
@@ -151,34 +145,35 @@ fun SavesPanel() {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${s.slot + 1}", style = Classic.body.copy(color = Classic.muted), modifier = Modifier.width(34.dp))
+                        GameParagraph("${if (vi) s.slot else s.slot + 1}", height = 13.dp, fallback = Classic.body.copy(color = Classic.muted), modifier = Modifier.width(34.dp))
                         if (s.used) {
                             GameText(s.title, height = 14.dp, fallback = Classic.body, modifier = Modifier.weight(1f))
-                            Text(s.time, style = Classic.small)
+                            GameParagraph(s.time, height = 11.dp, fallback = Classic.small)
                         } else {
-                            Text("Empty", style = Classic.small, modifier = Modifier.weight(1f))
+                            GameParagraph("Empty", height = 11.dp, fallback = Classic.small, modifier = Modifier.weight(1f))
                         }
                         Box(Modifier.width(64.dp), contentAlignment = Alignment.CenterEnd) {
-                            if (s.slot == quickSlot) Text("QUICK", style = Classic.small.copy(color = Classic.torch, fontSize = 11.sp))
+                            if (s.slot == quickSlot) GameParagraph("QUICK", height = 11.dp, fallback = Classic.small.copy(color = Classic.torch, fontSize = 11.sp))
                         }
                     }
                     if (isSel) {
                         when (pending) {
                             Pending.NONE -> FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (s.used) GameButton("Load", enabled = canLoad, textHeight = 15.dp) { pending = Pending.LOAD }
+                                if (s.used) GameButton("Load", enabled = canLoad, textHeight = 15.dp) { if (inLevel) pending = Pending.LOAD else load(s.slot) }
                                 GameButton("Save here", enabled = inLevel, textHeight = 15.dp) { if (s.used) pending = Pending.OVERWRITE else save(s.slot) }
-                                if (s.slot != quickSlot) {
+                                if (s.slot != quickSlot && !vi) {
                                     GameButton("Make quick slot", textHeight = 15.dp) {
                                         Feedback.tick()
-                                        quickSlot = s.slot
+                                        storedQuick = s.slot
                                         prefs(context).edit().putInt("quickSlot$game", s.slot).apply()
                                     }
                                 }
                             }
                             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
+                                GameParagraph(
                                     if (pending == Pending.LOAD) "Load this save? Unsaved progress is lost." else "Overwrite this save?",
-                                    style = Classic.small.copy(color = Classic.parchment),
+                                    height = 11.dp,
+                                    fallback = Classic.small.copy(color = Classic.parchment),
                                     modifier = Modifier.weight(1f),
                                 )
                                 GameButton(if (pending == Pending.LOAD) "Load" else "Overwrite", textHeight = 15.dp) {
@@ -195,18 +190,5 @@ fun SavesPanel() {
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Game menus", style = Classic.small, modifier = Modifier.weight(1f))
-            GameButton("Save menu", enabled = inLevel, textHeight = 14.dp) {
-                Feedback.tick()
-                AppState.optionsOpen = false
-                pressKey(VK_F5, SCAN_F5)
-            }
-            GameButton("Load menu", enabled = inLevel, textHeight = 14.dp) {
-                Feedback.tick()
-                AppState.optionsOpen = false
-                pressKey(VK_F9, SCAN_F9)
-            }
-        }
     }
 }

@@ -1,6 +1,7 @@
 #include "game_font.h"
 #include "classic_model.h"
 #include "game_state.h"
+#include "aod_model.h"
 #include "trm_model.h"
 #include "platform_android.h"
 #include "xrt/clock.h"
@@ -81,9 +82,12 @@ void initRuntime(const std::string& install, const std::string& data, const std:
     xrt::steam::appId() = kSteamAppId;
     xrt::TranslationOptions to;
     to.cacheDir = cache;
-    // The I-III lower-screen hooks (thor::hudHookRvas, trackGameFiles) target tomb1-3.dll and are not used here.
+    // The I-III HUD hooks (thor::hudHookRvas) target tomb1-3.dll and are not used here; the file tracking finds the
+    // current level and its item models.
+    to.hookRvas = thor::photoHookRvas();
     rt.setTranslationOptions(to);
     rt.setSearchRoot(install);
+    thor::trackGameFiles();
 }
 
 struct GameArgs {
@@ -130,6 +134,7 @@ JNIEXPORT jstring JNICALL Java_dev_thorraider_tr456_NativeBridge_pretranslate(JN
     for (const char* f : files) {
         xrt::TranslationOptions to;
         to.cacheDir = cache;
+        to.hookRvas = thor::photoHookRvas(); // must match initRuntime, the hook list is part of the cache key
         std::string name = f;
         JNIEnv* callerEnv = env;
         to.progress = [&](const std::string&, double p) {
@@ -178,13 +183,29 @@ JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_setGameHudHidden(J
     thor::setGameHudHidden(hidden);
 }
 
+JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_setPhotoMenuHidden(JNIEnv*, jobject, jboolean hidden) {
+    thor::setPhotoMenuHidden(hidden);
+}
+
 JNIEXPORT jobjectArray JNICALL Java_dev_thorraider_tr456_NativeBridge_inventory(JNIEnv* env, jobject) {
     std::vector<thor::InventoryItem> items = thor::readInventory();
     jobjectArray out = env->NewObjectArray(jsize(items.size()), env->FindClass("java/lang/String"), nullptr);
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& it = items[i];
         std::string row = std::to_string(it.ring) + "|" + std::to_string(it.object) + "|" + std::to_string(it.qty) + "|" + it.name + "|" + it.model + "|" +
-                          std::to_string(it.ringPitch) + "|" + std::to_string(it.itemPitch) + "|" + std::to_string(it.itemYaw);
+                          std::to_string(it.ringPitch) + "|" + std::to_string(it.itemPitch) + "|" + std::to_string(it.itemYaw) + "|" + it.title +
+                          (it.hasRotation ? "|" + std::to_string(it.rotY) + "|" + std::to_string(it.rotX) + "|" + std::to_string(it.rotZ) : "");
+        if (it.hasRotation) { // |chosen;count~name;count~name... (empty: one ammo type) |object number
+            row += "|";
+            if (!it.ammo.empty()) row += std::to_string(it.ammoChosen);
+            for (const auto& [count, name] : it.ammo) row += ";" + std::to_string(count) + "~" + name;
+            row += "|" + std::to_string(it.objectNumber);
+            for (float f : it.frameRot) row += "|" + std::to_string(int(std::lround(f * 10000)));
+        } else if (!it.description.empty()) { // VI: |description
+            std::string d = it.description;
+            std::replace(d.begin(), d.end(), '|', '/');
+            row += "|" + d;
+        }
         jstring js = env->NewStringUTF(row.c_str());
         env->SetObjectArrayElement(out, jsize(i), js);
         env->DeleteLocalRef(js);
@@ -201,14 +222,16 @@ JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_setPaused(JNIEnv*,
 
 JNIEXPORT jintArray JNICALL Java_dev_thorraider_tr456_NativeBridge_levelStats(JNIEnv* env, jobject) {
     thor::LevelStats st = thor::readStats();
-    jint v[9] = {st.valid ? 1 : 0, st.timer, st.ammoUsed, st.hits, st.distance, st.kills, st.secrets, st.mediHalves, st.secretFlags};
-    jintArray out = env->NewIntArray(9);
-    env->SetIntArrayRegion(out, 0, 9, v);
+    jint v[14] = {st.valid ? 1 : 0, st.timer, st.ammoUsed, st.hits, st.distance, st.kills, st.secrets, st.mediHalves,
+                  st.secretFlags, st.pickups, st.pickupsTotal, st.vessels, st.vesselsTotal, st.secretsTotal};
+    jintArray out = env->NewIntArray(14);
+    env->SetIntArrayRegion(out, 0, 14, v);
     return out;
 }
 
 JNIEXPORT jobjectArray JNICALL Java_dev_thorraider_tr456_NativeBridge_saveSlots(JNIEnv* env, jobject, jint game) {
-    std::vector<thor::SaveSlot> slots = thor::readSaveSlots(game);
+    // The app numbers IV-VI as 1-3.
+    std::vector<thor::SaveSlot> slots = thor::readSaveSlots(game + 3);
     jobjectArray out = env->NewObjectArray(jsize(slots.size()), env->FindClass("java/lang/String"), nullptr);
     for (size_t i = 0; i < slots.size(); ++i) {
         const auto& s = slots[i];
@@ -254,6 +277,36 @@ JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_titleLoad(JNIEnv*,
 JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_chooseItem(JNIEnv*, jobject, jint object) { thor::queueChooseItem(object); }
 
 JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_holster(JNIEnv*, jobject) { thor::queueHolster(); }
+JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_chooseAmmo(JNIEnv*, jobject, jint weapon, jint index) { thor::queueChooseAmmo(weapon, index); }
+
+JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_photoMode(JNIEnv*, jobject, jboolean on) { thor::queuePhotoMode(on); }
+
+JNIEXPORT jboolean JNICALL Java_dev_thorraider_tr456_NativeBridge_photoActive(JNIEnv*, jobject) { return thor::photoModeActive(); }
+
+JNIEXPORT jintArray JNICALL Java_dev_thorraider_tr456_NativeBridge_photoOptions(JNIEnv* env, jobject) {
+    std::vector<jint> v;
+    for (const auto& o : thor::readPhotoOptions()) v.insert(v.end(), {o.index, o.textId, o.type, o.value, o.step, o.min, o.max});
+    jintArray out = env->NewIntArray(jsize(v.size()));
+    env->SetIntArrayRegion(out, 0, jsize(v.size()), v.data());
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_photoSet(JNIEnv*, jobject, jint option, jint value) { thor::queuePhotoSet(option, value); }
+
+JNIEXPORT jint JNICALL Java_dev_thorraider_tr456_NativeBridge_photoOutfitUnlocks(JNIEnv*, jobject) { return jint(thor::photoUnlockFlags()); }
+
+JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_requestScreenshot(JNIEnv*, jobject) { thor::androidPlatform().requestCapture(); }
+
+JNIEXPORT jintArray JNICALL Java_dev_thorraider_tr456_NativeBridge_takeScreenshot(JNIEnv* env, jobject) {
+    std::vector<uint32_t> px;
+    int w = 0, h = 0;
+    if (!thor::androidPlatform().takeCapture(px, w, h)) return nullptr;
+    jintArray out = env->NewIntArray(jsize(px.size() + 2));
+    jint dims[2] = {w, h};
+    env->SetIntArrayRegion(out, 0, 2, dims);
+    env->SetIntArrayRegion(out, 2, jsize(px.size()), reinterpret_cast<const jint*>(px.data()));
+    return out;
+}
 
 JNIEXPORT void JNICALL Java_dev_thorraider_tr456_NativeBridge_playSound(JNIEnv*, jobject, jint sfx) { thor::queueSound(sfx); }
 
@@ -290,7 +343,20 @@ std::vector<std::unique_ptr<thor::TrmModel>> gModels;
 JNIEXPORT jint JNICALL Java_dev_thorraider_tr456_NativeBridge_loadModel(JNIEnv* env, jobject, jstring jpath, jstring jtex) {
     auto m = std::make_unique<thor::TrmModel>();
     std::string err;
-    if (!thor::loadTrmModel(str(env, jpath), str(env, jtex), *m, &err)) {
+    std::string path = str(env, jpath);
+    // VI: "<map>.GMX#<object>"; its textures are in 6/TEX.
+    // VI: "<map>.GMX#<object>[@a,b,c]" (the item's turn in radians); its textures are in 6/TEX.
+    size_t hash = path.rfind(".GMX#");
+    bool ok;
+    if (hash != std::string::npos) {
+        float angles[3] = {0, 0, 0};
+        size_t at = path.find('@', hash);
+        bool turned = at != std::string::npos && std::sscanf(path.c_str() + at + 1, "%f,%f,%f", &angles[0], &angles[1], &angles[2]) == 3;
+        ok = thor::loadAodModel(path.substr(0, hash + 4), str(env, jtex), std::atoi(path.c_str() + hash + 5), *m, &err, turned ? angles : nullptr);
+    } else {
+        ok = thor::loadTrmModel(path, str(env, jtex), *m, &err);
+    }
+    if (!ok) {
         fprintf(stderr, "model: %s\n", err.c_str());
         return -1;
     }
@@ -306,10 +372,22 @@ JNIEXPORT jstring JNICALL Java_dev_thorraider_tr456_NativeBridge_levelFile(JNIEn
 JNIEXPORT jintArray JNICALL Java_dev_thorraider_tr456_NativeBridge_renderLevelMap(JNIEnv* env, jobject, jstring jinstall, jint game, jstring jlevel,
                                                                               jint x, jint y, jint z, jboolean iso) {
     static thor::LevelMapImage images[2];
-    std::string level = str(env, jlevel);
-    if (level.empty()) return nullptr;
     thor::LevelMapImage& img = images[iso ? 1 : 0];
-    if (!thor::renderLevelMap(str(env, jinstall) + "/" + level, game, x, y, z, iso, img)) return nullptr;
+    // VI: from the floors of the loaded map file. IV/V: from the rooms the game holds (their level files are a
+    // different format).
+    std::string live = thor::liveRoomsKey();
+    std::string vi = str(env, jlevel);
+    if (vi.size() > 4 && vi.compare(vi.size() - 4, 4, ".GMX") == 0) {
+        if (!thor::renderAodMap(str(env, jinstall) + "/" + vi, x, y, z, img)) return nullptr;
+    } else if (!live.empty()) {
+        std::string level = str(env, jlevel);
+        std::string path = level.empty() ? std::string() : str(env, jinstall) + "/" + level;
+        if (!thor::renderRoomsMap(live, thor::readLiveRooms, path, xrt::currentGame(), x, y, z, iso, img)) return nullptr;
+    } else {
+        std::string level = str(env, jlevel);
+        if (level.empty()) return nullptr;
+        if (!thor::renderLevelMap(str(env, jinstall) + "/" + level, game, x, y, z, iso, img)) return nullptr;
+    }
     if (img.unchanged) return nullptr;
     constexpr int kHeader = 6;
     jintArray out = env->NewIntArray(jsize(kHeader + img.rgba.size()));
@@ -371,6 +449,22 @@ JNIEXPORT jboolean JNICALL Java_dev_thorraider_tr456_NativeBridge_renderModel(JN
     void* dst = env->GetDirectBufferAddress(buffer);
     if (!dst || env->GetDirectBufferCapacity(buffer) < jlong(size) * size * 4) return JNI_FALSE;
     thor::renderTrmModel(*m, yaw, pitch, size, static_cast<uint8_t*>(dst), objectPitch);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_thorraider_tr456_NativeBridge_renderModelRotated(JNIEnv* env, jobject, jint handle, jfloat yaw, jfloat pitch,
+                                                                                     jfloat rotY, jfloat rotX, jfloat rotZ, jfloat frameX,
+                                                                                     jfloat frameY, jfloat frameZ, jint size, jobject buffer) {
+    thor::TrmModel* m;
+    {
+        std::lock_guard g(gModelMu);
+        if (handle < 0 || size_t(handle) >= gModels.size()) return JNI_FALSE;
+        m = gModels[size_t(handle)].get();
+    }
+    void* dst = env->GetDirectBufferAddress(buffer);
+    if (!dst || env->GetDirectBufferCapacity(buffer) < jlong(size) * size * 4) return JNI_FALSE;
+    const float rot[6] = {rotY, rotX, rotZ, frameX, frameY, frameZ};
+    thor::renderTrmModel(*m, yaw, pitch, size, static_cast<uint8_t*>(dst), 0, rot);
     return JNI_TRUE;
 }
 
