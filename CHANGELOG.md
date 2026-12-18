@@ -4,7 +4,10 @@ All notable changes to Thor Raider IV-VI. Versions follow [Semantic Versioning](
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-18
+
 ### Fixed
+- Lower-screen text no longer turns into garbled glyphs while the game is downloading (the game font was read from half-written files).
 - Inventory items face the front the way the game's ring shows them at rest (medipack crosses, binocular lenses, labels and engravings); before, most showed their back.
 - Long item names (e.g. "Shotgun Normal Ammo") wrap on the highlighted card instead of being cut off.
 - The lower screen now closes when the app goes to the background (Home or app switcher) and comes back with the game; before, it stayed on the second screen.
