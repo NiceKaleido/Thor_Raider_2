@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -23,15 +24,64 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
-class GlyphRect(val x: Int, val y: Int, val w: Int, val h: Int, val baseline: Int)
+/** A glyph's box on the sheet; [top] is its first row of ink. */
+class GlyphRect(val x: Int, val y: Int, val w: Int, val h: Int, val baseline: Int, val top: Int)
+
+/** A glyph placed on a line, in font units from the line's left and top; [flip] mirrors it (the grave accent). */
+class PlacedGlyph(val g: GlyphRect, val x: Float, val y: Float, val flip: Boolean)
+
+class GameLine(val glyphs: List<PlacedGlyph>, val width: Float)
 
 class GameFont(val image: ImageBitmap, val glyphs: Map<Char, GlyphRect>) {
-    private val text = glyphs.filterKeys { it < '\uE000' }.values
+    private val text = glyphs.filterKeys { it < '\uE000' && it !in '\u0300'..'\u036F' }.values
     val capHeight: Int = glyphs['H']?.baseline ?: text.first().baseline
     val ascent: Int = text.maxOf { it.baseline }
     val descent: Int = text.maxOf { it.h - it.baseline }
     val spaceWidth: Int = ((glyphs['n']?.w ?: text.first().w) * 0.6f).roundToInt()
     val pixelated: Boolean = image.width <= 512
+    val spacing: Float = capHeight * 0.06f
+
+    /**
+     * Places [text] on one line. Letters the sheet lacks are built the game's way, from the base letter and the
+     * sheet's loose accents (the grave is the acute mirrored); unknown characters leave a space.
+     */
+    fun layout(text: String): GameLine {
+        val out = ArrayList<PlacedGlyph>(text.length)
+        var x = 0f
+        for (c in text) {
+            glyphs[c]?.let {
+                out.add(PlacedGlyph(it, x, (ascent - it.baseline).toFloat(), false))
+                x += it.w + spacing
+                continue
+            }
+            val parts = java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)
+            var base = FALLBACK[parts[0]] ?: parts[0]
+            val marks = parts.substring(1)
+            if (base == 'i' && marks.isNotEmpty() && '\u0131' in glyphs) base = '\u0131'
+            val g = glyphs[base]
+            if (g == null) {
+                x += spaceWidth
+                continue
+            }
+            val y = (ascent - g.baseline).toFloat()
+            out.add(PlacedGlyph(g, x, y, false))
+            var inkTop = y + g.top
+            for (m in marks) {
+                val grave = m == '\u0300' && m !in glyphs
+                val a = glyphs[if (grave) '\u0301' else m] ?: continue
+                val ay = inkTop - capHeight * 0.08f - a.h
+                out.add(PlacedGlyph(a, x + (g.w - a.w) / 2f, ay, grave))
+                inkTop = ay
+            }
+            x += g.w + spacing
+        }
+        return GameLine(out, x)
+    }
+
+    private companion object {
+        /** Letters with a mark the sheet cannot set: drawn without it rather than left out. */
+        val FALLBACK = mapOf('Ł' to 'L', 'ł' to 'l', 'Đ' to 'Ð', 'Ŀ' to 'L', 'ŀ' to 'l')
+    }
 }
 
 object GameFonts {
@@ -48,8 +98,8 @@ object GameFonts {
     }
 
     fun get(game: Int): GameFont? {
-        // VI's classic sheet is a packed atlas without the row layout the loader reads: VI always uses its
-        // remastered font (the same handwriting).
+        // VI draws its text with the handwriting sheet (FONT0) in classic graphics too (checked against the
+        // game's menus in both modes), so VI always uses it; its packed FONT0_OG atlas is not the game's text font.
         val classic = ThemeState.classic && game != 3
         val key = game * 2 + if (classic) 1 else 0
         // A download fills the font files piece by piece: until it is done, the fallback typeface is used.
@@ -83,8 +133,8 @@ object GameFonts {
             bitmap.copyPixelsFromBuffer(buffer)
             val glyphs = HashMap<Char, GlyphRect>()
             for (i in 0 until n) {
-                val o = 3 + i * 6
-                glyphs[table[o].toChar()] = GlyphRect(table[o + 1], table[o + 2], table[o + 3], table[o + 4], table[o + 5])
+                val o = 3 + i * 7
+                glyphs[table[o].toChar()] = GlyphRect(table[o + 1], table[o + 2], table[o + 3], table[o + 4], table[o + 5], table[o + 6])
             }
             return if (glyphs.isNotEmpty()) GameFont(bitmap.asImageBitmap(), glyphs) else null
         }
@@ -102,35 +152,31 @@ fun GameText(text: String, height: Dp, fallback: TextStyle, modifier: Modifier =
     val density = LocalDensity.current
     val targetPx = with(density) { height.toPx() }
     val scale = targetPx / font.capHeight
-    val spacing = (font.capHeight * 0.06f)
-    var widthUnits = 0f
-    for (c in text) {
-        val g = font.glyphs[c]
-        widthUnits += if (g == null) font.spaceWidth.toFloat() else g.w + spacing
-    }
+    val line = font.layout(text)
+    val widthUnits = line.width
     val lineUnits = (font.ascent + font.descent).toFloat()
     val widthDp = with(density) { (widthUnits * scale).toDp() }
     val heightDp = with(density) { (lineUnits * scale).toDp() }
     val tint = ThemeState.palette.fontTint
     val layered = if (tint != null || ink != null) Modifier.graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen) else Modifier
     Canvas(modifier.width(widthDp).height(heightDp).then(layered)) {
-        var x = 0f
-        for (c in text) {
-            val g = font.glyphs[c]
-            if (g == null) {
-                x += font.spaceWidth * scale
-                continue
+        for (p in line.glyphs) {
+            val g = p.g
+            val left = (p.x * scale).roundToInt()
+            val width = (g.w * scale).roundToInt().coerceAtLeast(1)
+            val draw = {
+                drawImage(
+                    image = font.image,
+                    srcOffset = IntOffset(g.x, g.y),
+                    srcSize = IntSize(g.w, g.h),
+                    dstOffset = IntOffset(left, (p.y * scale).roundToInt()),
+                    dstSize = IntSize(width, (g.h * scale).roundToInt().coerceAtLeast(1)),
+                    filterQuality = if (font.pixelated) androidx.compose.ui.graphics.FilterQuality.None else androidx.compose.ui.graphics.FilterQuality.Low,
+                )
             }
-            val top = (font.ascent - g.baseline) * scale
-            drawImage(
-                image = font.image,
-                srcOffset = IntOffset(g.x, g.y),
-                srcSize = IntSize(g.w, g.h),
-                dstOffset = IntOffset(x.roundToInt(), top.roundToInt()),
-                dstSize = IntSize((g.w * scale).roundToInt().coerceAtLeast(1), (g.h * scale).roundToInt().coerceAtLeast(1)),
-                filterQuality = if (font.pixelated) androidx.compose.ui.graphics.FilterQuality.None else androidx.compose.ui.graphics.FilterQuality.Low,
-            )
-            x += (g.w + spacing) * scale
+            if (p.flip) {
+                withTransform({ this.scale(-1f, 1f, pivot = androidx.compose.ui.geometry.Offset(left + width / 2f, 0f)) }) { draw() }
+            } else draw()
         }
         if (ink != null) {
             drawRect(ink, blendMode = androidx.compose.ui.graphics.BlendMode.SrcIn)
@@ -169,8 +215,7 @@ fun GameParagraph(
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
         val density = LocalDensity.current
         val scale = with(density) { height.toPx() } / font.capHeight
-        val spacing = font.capHeight * 0.06f
-        fun widthOf(s: String): Float = s.fold(0f) { acc, c -> acc + (font.glyphs[c]?.let { it.w + spacing } ?: font.spaceWidth.toFloat()) } * scale
+        fun widthOf(s: String): Float = font.layout(s).width * scale
         val maxPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else Float.MAX_VALUE
         val lines = ArrayList<String>()
         for (para in text.split('\n')) {

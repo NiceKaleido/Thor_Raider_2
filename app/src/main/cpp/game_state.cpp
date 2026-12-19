@@ -329,11 +329,13 @@ std::map<std::string, std::set<uint32_t>> hudHookRvas() {
 void installHooksIV();
 
 bool installInputHookVI();
+bool installOverlayHookVI();
 
 void setGameHudHidden(bool hidden) {
     gHidden = hidden;
     installHooks();
     installHooksIV();
+    if (xrt::currentGame() == 6) installOverlayHookVI();
 }
 
 void setPhotoMenuHidden(bool hidden) {
@@ -541,6 +543,7 @@ int levelOffset(int game) { return game == 1 ? 0x628 : game == 2 ? 0x624 : 0x8d2
 
 MapState readMapStateIV(int game);
 std::vector<MapItem> readMapItemsIV(int game);
+std::vector<MapItem> readMapItemsVI();
 std::vector<int> readRoomIV(int game, int room);
 
 MapState readMapStateVI();
@@ -573,6 +576,7 @@ std::vector<MapItem> readMapItems() {
     std::vector<MapItem> out;
     int game = xrt::currentGame();
     if (game == 4 || game == 5) return readMapItemsIV(game);
+    if (game == 6) return readMapItemsVI();
     if (game < 1 || game > 3) return out;
     const Profile& p = kProfiles[game];
     xrt::Module* m = xrt::Runtime::get().moduleByName(p.module);
@@ -792,9 +796,12 @@ struct InventoryIVProfile {
     uint32_t restricted;  // byte, bit 0: the ring shows no weapons (set by some levels)
     int16_t placeholderText; // text id of items the level script gives no name
     uint32_t statsBlock;  // level statistics (+0x13: health packs used)
+    // s32 object number the inventory hands to Lara ("Use" on a key or puzzle item), -1 for none. Keyholes and
+    // puzzle holes take it while Lara stands at them; otherwise the game says "no" and clears it.
+    uint32_t chosen;
 };
-constexpr InventoryIVProfile kInventoryIV[] = {{"tomb4.dll", 0x1b6e50, 0x12b870, 0x492840, 0x6610dc, 117, 0x68f390},
-                                               {"tomb5.dll", 0x1b20d0, 0x127490, 0x48d460, 0x65abac, 117, 0x65edd0}};
+constexpr InventoryIVProfile kInventoryIV[] = {{"tomb4.dll", 0x1b6e50, 0x12b870, 0x492840, 0x6610dc, 117, 0x68f390, 0x1b6e38},
+                                               {"tomb5.dll", 0x1b20d0, 0x127490, 0x48d460, 0x65abac, 117, 0x65edd0, 0x1b19e4}};
 constexpr int kInventoryIds[] = {0x76, 0x5f};
 
 std::string cstr(uint64_t p, size_t max = 64) {
@@ -1074,7 +1081,8 @@ std::vector<SaveSlot> readSaveSlotsIV(int game) {
 
 // Map (TR4, TR5): rooms are 0x130-byte records (x/y/z at +0x28, sector counts at +0x3C (z) / +0x3E (x), 12-byte
 // sectors at +0x10 with the floor height byte at +9, first item at +0x64), items 0x24C8 bytes (object +0x10, state
-// +0x12, room +0x1C, next item in the room +0x1E, position +0x60, yaw +0x6E).
+// +0x12, room +0x1C, next item in the room +0x1E, flags +0x2C, option bits +0x30, item flags +0x38, position +0x60,
+// yaw +0x6E).
 struct MapIV {
     const char* module;
     uint32_t rooms, roomCount, items;
@@ -1178,6 +1186,10 @@ std::vector<MapItem> readMapItemsIV(int game) {
             mi.kind = 6;
         else if (n.size() > 5 && n.compare(n.size() - 5, 5, "_ITEM") == 0) mi.kind = 5;
         else continue;
+        // Pickups with option bits 0xC0 (+0x30) stay in their room when taken: the game only hides them, setting
+        // the "triggered" flag (0x20 at +0x2C) and the fourth item flag (+0x3E) to 1.
+        if (mi.kind >= 5 && (peek<uint16_t>(it + 0x30) & 0xc0) && (peek<uint16_t>(it + 0x2c) & 0x20) && peek<int16_t>(it + 0x3e) == 1)
+            continue;
         mi.state = peek<int16_t>(it + 0x12);
         mi.x = peek<int32_t>(it + kItemPosIV);
         mi.y = peek<int32_t>(it + kItemPosIV + 4);
@@ -1257,6 +1269,12 @@ void applyUseIV(int game, uint64_t base) {
         if (*count != -1) --*count;
         *hp = int16_t(std::min(1000, *hp + (id == 0x15 ? 500 : 1000)));
         ++*reinterpret_cast<uint8_t*>(base + p.statsBlock + 0x13);
+        return;
+    }
+    // Keys, puzzle items, pickups, quest items and tools: handed over as the game's inventory does.
+    if (id >= 0 && id < kInventoryIds[game - 4] && (game == 4 ? id >= 0x1a && id != 0x6e : id >= 0x19 && id != 0x5b && id != 0x5c)) {
+        int16_t object = peek<int16_t>(base + p.objects + uint64_t(id) * 20);
+        *reinterpret_cast<int32_t*>(base + p.chosen) = object;
         return;
     }
     // Inventory id -> Lara's gun type (TR5: 7 is the HK, 0x5b the crossbow).
@@ -1789,6 +1807,11 @@ struct ProfileVI {
     uint32_t gather[3] = {0xaf3c0, 0xc85d0, 0xc8b90}, save = 0x1a0e40, saveDone = 0xaf740, load = 0x1a0d00, loadedState = 0x2e2c39;
     uint32_t slotSize = 0xa470;
     uint32_t hudAir = 0x2906a0, grip = 0xd68;
+    // The gameplay overlay (called once per frame by 0x1BEF40): it first draws the "action" hand (0xF22B0), then,
+    // in gameplay (state 1 or 8) with no photo mode (host +0x51C) and no menus over it (+0x9BC, +0x884), the button
+    // prompts at the bottom left (0xF2C40), and then the health, air and grip bars. Everything after the prompts
+    // is bars.
+    uint32_t overlay = 0xf3200, actionHand = 0xf22b0, prompts = 0xf2c40;
     // The equipped weapon as the HUD shows it (0xD0B20): a pointer to its inventory entry; the weapon table (0x84
     // bytes per weapon, u16 object, u16 rounds in the clip; 15 weapons) and the ammo table (6 bytes: u16 ammo
     // object, u16 weapon object, u16) that leads to the clips in the inventory.
@@ -1913,6 +1936,90 @@ std::string currentLevelFileVI() {
     return "6/" + path;
 }
 
+// The game builds the level's nodes in tomb456.exe's static arena, as in the map file (position at +0x20, name hash
+// at +0x64) plus state: bit 0x1000 of +0x6C is set once a pickup is taken (checked against the inventory: every
+// taken pickup has it, the ones still lying about do not). A node is found by its position bytes and hash; the
+// address is checked again before each read, since loading a game rebuilds the arena.
+constexpr uint32_t kNodeTaken = 0x1000;
+
+bool nodeMatchesVI(uint64_t node, const AodObject& o) {
+    uint32_t h = 0;
+    float p[3];
+    return node && safeRead(node + 0x64, &h, 4) && h == o.hash && safeRead(node + 0x20, p, sizeof p) && std::memcmp(p, o.pos, sizeof p) == 0;
+}
+
+uint64_t findNodeVI(uint64_t lo, uint64_t hi, const AodObject& o) {
+    const auto* b = reinterpret_cast<const uint8_t*>(lo);
+    const auto* e = reinterpret_cast<const uint8_t*>(hi);
+    for (const uint8_t* p = b; p < e && (p = static_cast<const uint8_t*>(memmem(p, size_t(e - p), o.pos, sizeof o.pos))); ++p) {
+        uint64_t node = uint64_t(uintptr_t(p)) - 0x20;
+        if (node >= lo && nodeMatchesVI(node, o)) return node;
+    }
+    return 0;
+}
+
+// The map's doors, switches and pickups, from the loaded map file's placed objects (see aodLevelObjects): doors
+// and switches by their class name, pickups as the classes that name an INVENT.DB item, left out once taken. Key
+// items (passes, keys, quest objects) are kind 6, other pickups kind 5. The file gives no door state: -1.
+std::vector<MapItem> readMapItemsVI() {
+    std::vector<MapItem> out;
+    std::string level = currentLevelFileVI();
+    if (level.empty()) return out;
+    const auto& byId = itemInfoVI().second;
+    const std::vector<AodObject>& objects = aodLevelObjects(xrt::win32::paths().root + "/" + level);
+    static std::string nodesFor;
+    static std::vector<uint64_t> nodes;
+    static auto lastScan = std::chrono::steady_clock::time_point();
+    xrt::Module* exe = xrt::Runtime::get().moduleByName("tomb456.exe");
+    bool stale = nodesFor != level || nodes.size() != objects.size();
+    for (size_t i = 0; !stale && i < objects.size(); ++i)
+        if (objects[i].item > 0 && nodes[i] && !nodeMatchesVI(nodes[i], objects[i])) stale = true;
+    // A full search at most every few seconds (a pickup's node may be missing while the level is still loading).
+    if (stale && exe && exe->image && std::chrono::steady_clock::now() - lastScan > std::chrono::seconds(3)) {
+        lastScan = std::chrono::steady_clock::now();
+        nodesFor = level;
+        nodes.assign(objects.size(), 0);
+        uint64_t lo = exe->base, hi = exe->base + exe->image->size();
+        uint64_t near = 0;
+        for (size_t i = 0; i < objects.size(); ++i) {
+            if (objects[i].item <= 0) continue;
+            // The nodes lie close together: after the first, look around it before searching the whole image.
+            constexpr uint64_t kWindow = 64ull << 20;
+            if (near) nodes[i] = findNodeVI(std::max(lo, near - std::min(near - lo, kWindow)), std::min(hi, near + kWindow), objects[i]);
+            if (!nodes[i]) nodes[i] = findNodeVI(lo, hi, objects[i]);
+            if (nodes[i]) near = nodes[i];
+        }
+    }
+    for (size_t i = 0; i < objects.size(); ++i) {
+        const AodObject& o = objects[i];
+        std::string n = upper(o.cls);
+        MapItem mi;
+        if (o.item > 0) {
+            if (!byId.count(o.item)) continue;
+            if (i < nodes.size() && nodes[i] && nodesFor == level && (peek<uint32_t>(nodes[i] + 0x6c) & kNodeTaken)) continue;
+            mi.kind = isWeaponVI(o.item) || isAmmoVI(o.item) || isHealthVI(o.item) ? 5 : 6;
+            mi.object = o.item;
+        } else if (n.find("DOOR") != std::string::npos || n.find("CULLIS") != std::string::npos || n.find("SHUTTER") != std::string::npos ||
+                   n.find("BARRIER") != std::string::npos || n.find("GATE") != std::string::npos) {
+            mi.kind = 1;
+            mi.state = -1;
+        } else if (n.find("SWITCH") != std::string::npos || n.find("LEVER") != std::string::npos || n.find("BUTTON") != std::string::npos) {
+            mi.kind = 4;
+        } else {
+            continue;
+        }
+        mi.name = o.cls;
+        mi.room = o.room;
+        mi.x = o.x;
+        mi.y = o.y;
+        mi.z = o.z;
+        // Some objects are placed twice on the same spot (a lift's switch): one marker.
+        bool twin = std::any_of(out.begin(), out.end(), [&](const MapItem& e) { return e.kind == mi.kind && e.x == mi.x && e.y == mi.y && e.z == mi.z; });
+        if (!twin) out.push_back(std::move(mi));
+    }
+    return out;
+}
+
 // Lara's (or Kurtis') place for the map, in the map's convention: x east, y down, z north. Heights at twice the
 // game's units, so steps and storeys compare with the thresholds of the I-V maps; across at four times, so rooms
 // come out about as large as in IV and V. Yaw as a 16-bit angle.
@@ -2034,10 +2141,42 @@ void frameHookVI(xrt::CpuState* st) {
         }
     }
 }
+
+// With the game's bars hidden the overlay still draws the action hand and the button prompts (the lower screen
+// shows neither), then returns before the bars.
+xrt::HostFn gOverlayOrigVI = nullptr;
+uint64_t gOverlayHookedVI = 0;
+
+void overlayHookVI(xrt::CpuState* st) {
+    xrt::Module* m = gHidden ? moduleVI() : nullptr;
+    if (!m) return gOverlayOrigVI(st);
+    xrt::Runtime& rt = xrt::Runtime::get();
+    rt.callGuest(m->base + kVI.actionHand, {});
+    uint32_t state = peek<uint32_t>(m->base + kVI.state);
+    uint64_t host = peek<uint64_t>(m->base + kVI.host);
+    if ((state == 1 || state == 8) && host && !peek<uint32_t>(host + 0x51c) && !peek<uint32_t>(host + 0x9bc) &&
+        !peek<uint32_t>(host + 0x884))
+        rt.callGuest(m->base + kVI.prompts, {});
+    popReturn(st);
+}
+}
+
+bool installOverlayHookVI() {
+    xrt::Runtime& rt = xrt::Runtime::get();
+    xrt::Module* m = moduleVI();
+    if (!m) return false;
+    if (gOverlayHookedVI != m->base) {
+        xrt::HostFn orig = rt.lookup(m->base + kVI.overlay);
+        if (!orig) return false;
+        gOverlayOrigVI = orig;
+        if (!rt.setHook("tomb6.dll", kVI.overlay, &overlayHookVI)) return false;
+        gOverlayHookedVI = m->base;
+    }
+    return true;
 }
 
 std::map<std::string, std::set<uint32_t>> hookRvasVI() {
-    std::set<uint32_t> rvas{kVI.frame, kVI.inputFill, kVI.photoMenu};
+    std::set<uint32_t> rvas{kVI.frame, kVI.inputFill, kVI.photoMenu, kVI.overlay};
     rvas.insert(std::begin(kVI.photoMenuDraws), std::end(kVI.photoMenuDraws));
     return {{"tomb6.dll", rvas}};
 }

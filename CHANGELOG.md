@@ -2,7 +2,19 @@
 
 All notable changes to Thor Raider IV-VI. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-19
+
+### Added
+- IV and V: keys, puzzle items, pickups, quest items, the crowbar and the waterskins have a Use button on the lower screen. It hands the item to Lara as the game's inventory does, so a keyhole or puzzle slot takes it while she stands at it (elsewhere she says "no").
+- VI's map shows doors, switches and pickups. They come from the level's own object list (doors, portcullises and shutters; buttons, levers and wheel switches; every item lying about), and a pickup disappears from the map once it is taken. Keys, passes and quest items use the key marker. The map file does not say whether a door is open, so VI's doors have one neutral marker.
+
+### Fixed
+- VI: "Hide the game's bars on the upper screen" now works in VI too. The health, air and grip bars are left out; the action hand and the button prompts still show.
+- IV and V: pickups the game keeps in place after they are taken (it only hides them, e.g. some ammo on shelves) no longer stay on the map, also after loading a save.
+- Accented letters (é, ü, ñ, č, å, …) are drawn in the games' fonts, built as the games do from the base letter and the font's loose accents. Letters with marks below (ą, ę, ģ, ķ, ļ) and the dotless ı come from the extra rows of the font; Ł and ł are drawn as L and l (the fonts have no glyph for them). The last row of IV's and V's font no longer loses a glyph.
+
+### Changed
+- VI in classic graphics: the lower screen keeps VI's handwriting font, which is what the game itself draws in both modes (its menus and texts look the same in classic and remastered). The packed classic sheet (`FONT0_OG.DDS`) is not what the game's text uses, so it is no longer listed as a limitation.
 
 ## [1.0.0] - 2026-12-18
 

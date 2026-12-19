@@ -10,6 +10,7 @@ struct Glyph {
     uint32_t codepoint = 0;
     int x = 0, y = 0, w = 0, h = 0;
     int baseline = 0;
+    int top = 0;  // first row with ink, from the top of the box
 };
 
 struct GameFont {

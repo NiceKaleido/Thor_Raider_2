@@ -82,7 +82,12 @@ data class InvItem(
     /** IV/V: lit (flares) or looked through (binoculars) from the lower screen, as from the game's inventory. */
     val isTool: Boolean get() = ThemeState.runningGame in 1..2 && (base == "FLARE_INV" || base == "BINOCULARS")
 
-    val usable: Boolean get() = (ring == 0 || name == "VI_HEALTH") && (gunName != null || isMedi || isTool)
+    /** IV/V: handed to Lara as the game's inventory does; a keyhole or puzzle hole takes it while she stands at it. */
+    val isKeyItem: Boolean
+        get() = ThemeState.runningGame in 1..2 && ring == 1 && !name.contains("_COMBO") &&
+            (Regex("^(KEY|PUZZLE|PICKUP|QUEST)_ITEM").containsMatchIn(name) || base == "CROWBAR" || base.startsWith("WATERSKIN"))
+
+    val usable: Boolean get() = ((ring == 0 || name == "VI_HEALTH") && (gunName != null || isMedi || isTool)) || isKeyItem
 
     fun title(game: Int): String {
         if (gameTitle.isNotBlank()) return gameTitle.trim()

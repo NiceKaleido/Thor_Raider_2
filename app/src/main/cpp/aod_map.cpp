@@ -259,4 +259,104 @@ bool renderAodMap(const std::string& gmxPath, int lx, int ly, int lz, LevelMapIm
     return true;
 }
 
+// Placed objects. The scene sub-file (magic 0x40666666) has one block per room; a room's node sits at block+0x60 and
+// keeps, at +0x50, (first, last) offsets per node category (category = node type + 1). Nodes link to the next at +4;
+// a node has its position (3 floats, z up) at +0x20, its name hash at +0x64 and its type at +0x68. Type 0 nodes are
+// objects: +0x170 holds (class << 16) | index. The class list is a sub-file whose header's second word plus 0x50 is
+// where its 0x60-byte entries start: a 32-byte name, then (for pickups, class __NULL__) the INVENT.DB id and count.
+const std::vector<AodObject>& aodLevelObjects(const std::string& gmxPath) {
+    static std::mutex mu;
+    static std::string cachedPath;
+    static std::vector<AodObject> cached;
+    std::lock_guard g(mu);
+    if (cachedPath == gmxPath) return cached;
+    cachedPath = gmxPath;
+    cached.clear();
+    std::ifstream in(gmxPath, std::ios::binary);
+    std::vector<uint8_t> f((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (rd<uint32_t>(f, 0) != 0x40666666) return cached;
+    uint16_t files = rd<uint16_t>(f, 4);
+    struct Raw {
+        int cls, room;
+        uint32_t hash;
+        float p[3];
+    };
+    std::vector<Raw> raw;
+    int maxClass = -1;
+    for (uint16_t fi = 0; fi < files; ++fi) {
+        size_t b = size_t(rd<uint32_t>(f, 8 + size_t(fi) * 12 + 4)) + 0x800;
+        if (b + 24 > f.size() || rd<uint32_t>(f, b) != 0x40666666) continue;
+        uint32_t blocks = rd<uint32_t>(f, b + 16);
+        if (blocks > 4096 || b + 20 + size_t(blocks) * 4 > f.size()) continue;
+        for (uint32_t r = 0; r < blocks; ++r) {
+            size_t B = b + rd<uint32_t>(f, b + 20 + size_t(r) * 4);
+            if (B + 0x60 + 0x50 + 8 > f.size()) continue;
+            uint32_t o = rd<uint32_t>(f, B + 0x60 + 0x50 + 8); // category 1: type 0
+            for (int guard = 0; o && guard < 4096 && B + o + 0x1a0 <= f.size(); ++guard) {
+                size_t a = B + o;
+                if (rd<uint32_t>(f, a + 0x68) == 0) {
+                    Raw w{int(rd<uint32_t>(f, a + 0x170) >> 16), int(r), rd<uint32_t>(f, a + 0x64), {}};
+                    for (int k = 0; k < 3; ++k) w.p[k] = rd<float>(f, a + 0x20 + size_t(k) * 4);
+                    if (std::isfinite(w.p[0]) && std::isfinite(w.p[1]) && std::isfinite(w.p[2])) {
+                        raw.push_back(w);
+                        maxClass = std::max(maxClass, w.cls);
+                    }
+                }
+                uint32_t next = rd<uint32_t>(f, a + 4);
+                if (next == o) break;
+                o = next;
+            }
+        }
+    }
+    if (raw.empty()) return cached;
+    // The class list: the sub-file with entries for every class the objects use, named from the first entry on.
+    struct Cls {
+        std::string name;
+        int item, count;
+    };
+    std::vector<Cls> classes;
+    auto nameAt = [&](size_t e) {
+        std::string n;
+        for (size_t k = 0; k < 32 && e + k < f.size(); ++k) {
+            uint8_t c = f[e + k];
+            if (!c) break;
+            if (c < 0x20 || c > 0x7e) return std::string();
+            n.push_back(char(c));
+        }
+        return n;
+    };
+    for (uint16_t fi = 0; fi < files && classes.empty(); ++fi) {
+        size_t b = size_t(rd<uint32_t>(f, 8 + size_t(fi) * 12 + 4)) + 0x800, size = rd<uint32_t>(f, 8 + size_t(fi) * 12 + 8);
+        if (b + 8 > f.size() || b + size > f.size()) continue;
+        size_t st = b + rd<uint32_t>(f, b + 4) + 0x50;
+        if (rd<uint32_t>(f, b + 4) < 8 || st + size_t(maxClass + 1) * 0x60 > b + size) continue;
+        std::vector<Cls> list;
+        for (int k = 0; k <= maxClass; ++k) {
+            size_t e = st + size_t(k) * 0x60;
+            std::string n = nameAt(e);
+            if (n.empty()) break;
+            list.push_back({n, int(rd<uint32_t>(f, e + 0x20)), int(rd<uint32_t>(f, e + 0x24))});
+        }
+        if (int(list.size()) == maxClass + 1 && list[0].name.rfind("DOOR", 0) == 0) classes = std::move(list);
+    }
+    if (classes.empty()) return cached;
+    for (const Raw& w : raw) {
+        if (w.cls < 0 || w.cls >= int(classes.size())) continue;
+        AodObject o;
+        o.cls = classes[size_t(w.cls)].name;
+        if (o.cls == "__NULL__") {
+            o.item = classes[size_t(w.cls)].item;
+            o.count = classes[size_t(w.cls)].count;
+        }
+        o.hash = w.hash;
+        o.room = w.room;
+        std::memcpy(o.pos, w.p, sizeof o.pos);
+        o.x = int(std::lround(w.p[0] * 4));
+        o.y = int(std::lround(-w.p[2] * 2));
+        o.z = int(std::lround(w.p[1] * 4));
+        cached.push_back(std::move(o));
+    }
+    return cached;
+}
+
 }

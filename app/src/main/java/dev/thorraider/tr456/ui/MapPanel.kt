@@ -517,7 +517,7 @@ fun MapPanel(modifier: Modifier = Modifier) {
                     continue
                 }
                 when (it.kind) {
-                    1 -> drawDoor(p, r * 1.25f, open = it.state != 0)
+                    1 -> if (it.state < 0) drawDoor(p, r * 1.25f, open = false, ink = INTERACT) else drawDoor(p, r * 1.25f, open = it.state != 0)
                     2 -> drawBadge(p, r * 1.25f, INTERACT)
                     3 -> drawDiamond(p, r * 1.25f, INTERACT)
                     4 -> drawSwitch(p, r * 1.25f, INTERACT)
@@ -536,8 +536,8 @@ fun MapPanel(modifier: Modifier = Modifier) {
             val s = ((if (iso) ISO_TILE * zoom else cell) * 0.9f).coerceAtLeast(11f)
             drawLaraMarker(p, raw / len, s, marker)
         }
-        // VI's map has no doors, locks, switches or pickups on it, so it needs no legend.
-        if (ThemeState.runningGame != 3) FlowRow(
+        val vi = ThemeState.runningGame == 3
+        FlowRow(
             // A dark ink chip, so the game's golden letters stay crisp on the parchment.
             Modifier.align(Alignment.TopStart).padding(10.dp)
                 .background(ThemeState.palette.stoneDark.copy(alpha = 0.85f), plateShape)
@@ -546,9 +546,14 @@ fun MapPanel(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Legend("Closed door") { p, r -> drawDoor(p, r * 1.15f, open = false) }
-            Legend("Open door") { p, r -> drawDoor(p, r * 1.15f, open = true) }
-            Legend("Lock") { p, r -> drawBadge(p, r * 1.15f, INTERACT) }
+            // VI: the map file gives no door state and no locks.
+            if (vi) {
+                Legend("Door") { p, r -> drawDoor(p, r * 1.15f, open = false, ink = INTERACT) }
+            } else {
+                Legend("Closed door") { p, r -> drawDoor(p, r * 1.15f, open = false) }
+                Legend("Open door") { p, r -> drawDoor(p, r * 1.15f, open = true) }
+                Legend("Lock") { p, r -> drawBadge(p, r * 1.15f, INTERACT) }
+            }
             Legend("Switch") { p, r -> drawSwitch(p, r * 1.15f, INTERACT) }
             Legend("Pickup") { p, r ->
                 drawCircle(Brush.radialGradient(listOf(PICKUP.copy(alpha = 0.8f), PICKUP.copy(alpha = 0.3f), Color.Transparent), center = p, radius = r * 1.2f), r * 1.2f, p)
@@ -588,9 +593,9 @@ private fun DrawScope.drawToken(p: Offset, r: Float) {
     drawCircle(TOKEN_RIM, r, p, style = Stroke(r * 0.14f))
 }
 
-private fun DrawScope.drawDoor(p: Offset, r: Float, open: Boolean) {
+// [ink]: VI's doors, whose state the map file does not give, are drawn closed in the neutral colour.
+private fun DrawScope.drawDoor(p: Offset, r: Float, open: Boolean, ink: Color = if (open) INK_GREEN else INK_RED) {
     drawToken(p, r)
-    val ink = if (open) INK_GREEN else INK_RED
     val w = r * 0.9f
     val h = r * 1.15f
     val top = p.y - h / 2

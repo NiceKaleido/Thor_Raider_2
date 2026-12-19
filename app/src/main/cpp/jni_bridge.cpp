@@ -503,6 +503,7 @@ JNIEXPORT jintArray JNICALL Java_dev_thorraider_tr456_NativeBridge_loadFont(JNIE
         table.push_back(g.w);
         table.push_back(g.h);
         table.push_back(g.baseline);
+        table.push_back(g.top);
     }
     jintArray out = env->NewIntArray(jsize(table.size()));
     env->SetIntArrayRegion(out, 0, jsize(table.size()), table.data());

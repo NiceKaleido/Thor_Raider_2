@@ -142,6 +142,37 @@ void storePixels(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, int s
         }
 }
 
+namespace {
+
+// Sets each glyph's ink top; accents (combining marks) are cropped to their ink, sitting on their box bottom.
+void finishGlyphs(GameFont& f) {
+    auto ink = [&](int x, int y) { return f.pixels[(size_t(y) * size_t(f.width) + size_t(x)) * 4 + 3] > 96; };
+    for (Glyph& g : f.glyphs) {
+        int x0 = g.x + g.w, x1 = g.x - 1, y0 = g.y + g.h, y1 = g.y - 1;
+        for (int y = g.y; y < g.y + g.h && y < f.height; ++y)
+            for (int x = g.x; x < g.x + g.w && x < f.width; ++x)
+                if (ink(x, y)) {
+                    x0 = std::min(x0, x);
+                    x1 = std::max(x1, x);
+                    y0 = std::min(y0, y);
+                    y1 = std::max(y1, y);
+                }
+        if (x1 < x0) continue;
+        if (g.codepoint >= 0x300 && g.codepoint < 0x370) {
+            g.x = x0;
+            g.y = y0;
+            g.w = x1 - x0 + 1;
+            g.h = y1 - y0 + 1;
+            g.baseline = g.h;
+            g.top = 0;
+        } else {
+            g.top = y0 - g.y;
+        }
+    }
+}
+
+}
+
 bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
     std::ifstream in(path, std::ios::binary);
     std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -168,6 +199,7 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
                 out.glyphs.push_back(o);
             }
             storePixels(rgba, w, h, 1, out);
+            finishGlyphs(out);
             return true;
         }
     }
@@ -263,8 +295,50 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
         U"abcdefghijklmnopqr",
         U"stuvwxyz{|}~¡¢£¤¥¦§",
         U"©ª«¬®°±µ¶·º»¼½¾",
-        U"¿ÆÇÐ×ØÞßæçð÷øþ",
+        U"¿ÆÇÐ×ØÞßæçð÷øþĄ",
+        // Letters whose marks are not set above them (ogonek, cedilla, stroke) and the dotless i.
+        U"ąđĘęĢģĦħĮįıĵĶķĸĻļ",
     };
+    // The loose accents, in the sheet's order, as the combining marks they stand for (the grave is the acute
+    // mirrored, see GameText.kt).
+    static const char32_t kAccents[] = {0x302, 0x301, 0x308, 0x304, 0x30C, 0x306, 0x307, 0x30A, 0x303, 0x30B, 0x344};
+    if (big.size() > 1) {
+        Run accents{0, 0};
+        for (const Run& b : bands)
+            if (b.start >= big[0].end && b.end <= big[1].start && b.end - b.start > accents.end - accents.start) accents = b;
+        // VI's accents stand one empty line below the HUD icons, inside the digit band.
+        if (accents.end == accents.start) {
+            std::vector<int> top(rowCount.begin() + big[0].start, rowCount.begin() + big[0].end);
+            std::vector<Run> parts = runs(top, 0);
+            if (parts.size() >= 2) accents = {big[0].start + parts.back().start, big[0].start + parts.back().end};
+        }
+        if (accents.end > accents.start) {
+            std::vector<int> colCount(w, 0);
+            for (int y = accents.start; y < accents.end; ++y)
+                for (uint32_t x = 0; x < w; ++x)
+                    if (alpha(x, uint32_t(y)) > 96) ++colCount[x];
+            std::vector<Run> marks = runs(colCount, 0);
+            // Pieces of one accent (the dots of a diaeresis) stand closer together than two accents.
+            while (marks.size() > std::size(kAccents)) {
+                size_t best = 1;
+                for (size_t i = 1; i < marks.size(); ++i)
+                    if (marks[i].start - marks[i - 1].end < marks[best].start - marks[best - 1].end) best = i;
+                marks[best - 1].end = marks[best].end;
+                marks.erase(marks.begin() + long(best));
+            }
+            if (getenv("THOR_FONT_DEBUG")) fprintf(stderr, "accents %d-%d: %zu marks\n", accents.start, accents.end, marks.size());
+            if (marks.size() == std::size(kAccents))
+                for (size_t i = 0; i < marks.size(); ++i) {
+                    Glyph g;
+                    g.codepoint = uint32_t(kAccents[i]);
+                    g.x = marks[i].start / scale;
+                    g.y = accents.start / scale;
+                    g.w = (marks[i].end - marks[i].start + scale - 1) / scale;
+                    g.h = (accents.end - accents.start + scale - 1) / scale;
+                    out.glyphs.push_back(g);
+                }
+        }
+    }
     size_t rowIndex = 0;
     for (size_t b = 1; b < big.size() && rowIndex < std::size(kRowsIV); ++b, ++rowIndex) {
         const char32_t* row = kRowsIV[rowIndex];
@@ -318,6 +392,7 @@ bool loadGameFont(const std::string& path, GameFont& out, std::string* error) {
         return false;
     }
     storePixels(rgba, w, h, scale, out);
+    finishGlyphs(out);
     return true;
 }
 

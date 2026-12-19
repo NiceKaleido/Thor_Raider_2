@@ -22,4 +22,16 @@ bool loadAodModel(const std::string& gmxPath, const std::string& texDir, int obj
 // 4x the game's units across, 2x in height), in the I-V map style. Floors more than a storey above [ly] are cut away.
 bool renderAodMap(const std::string& gmxPath, int lx, int ly, int lz, LevelMapImage& out);
 
+// An object placed in a VI map file: its class name from the map's class list (DOOR_LEFT, LEVER, __NULL__, ...),
+// for pickups the INVENT.DB item id and count, and its place in map units (as renderAodMap).
+struct AodObject {
+    std::string cls;
+    int item = 0, count = 0;
+    uint32_t hash = 0;
+    int room = 0;
+    int x = 0, y = 0, z = 0;
+    float pos[3] = {0, 0, 0}; // as stored in the node (game units, z up)
+};
+const std::vector<AodObject>& aodLevelObjects(const std::string& gmxPath);
+
 }
