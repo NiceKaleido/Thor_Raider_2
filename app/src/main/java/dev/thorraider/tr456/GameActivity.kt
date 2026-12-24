@@ -103,9 +103,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onStart() {
         super.onStart()
         AppState.openCompanion(this)
+        AppState.watchDisplays(this)
     }
 
     override fun onStop() {
+        AppState.unwatchDisplays(this)
         AppState.closeCompanion(this)
         super.onStop()
     }
